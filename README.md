@@ -76,3 +76,7 @@ pwsh -NoProfile -File build.ps1
 ```
 
 The build runs the tests and creates `dist/ClaudeCodeLauncher-<version>.zip`, for sharing `ccl` without the PowerShell Gallery.
+
+## License
+
+[MIT](LICENSE)
