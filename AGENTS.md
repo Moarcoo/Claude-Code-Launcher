@@ -13,6 +13,7 @@ PowerShell 7.2+ module without dependencies. Usage and install steps are in [REA
 | `ccl.ps1` | Script entry: forwards parameters to the module and prints errors as plain text |
 | `ClaudeCodeLauncher/` | The module with all logic. This folder is what goes to the PowerShell Gallery |
 | `build.ps1` | Runs the tests and creates the zip to share in `dist/` |
+| `.github/workflows/publish.yml` | Tests pull requests, and publishes to the PowerShell Gallery when started by hand |
 | `tests/ClaudeCodeLauncher.Tests.ps1` | Tests, without Pester |
 
 ## Test
@@ -29,11 +30,12 @@ same goes for `ccl -Setup` in a Gallery install.
 
 Colleagues install from the PowerShell Gallery, not from `main`. The owner of the package releases it:
 
-1. Raise `ModuleVersion` in `ClaudeCodeLauncher/ClaudeCodeLauncher.psd1`, commit and push.
-2. Run the tests.
-3. Run `Publish-PSResource -Path ./ClaudeCodeLauncher -Repository PSGallery -ApiKey (Read-Host 'API key' -MaskInput)`.
+1. Raise `ModuleVersion` in `ClaudeCodeLauncher/ClaudeCodeLauncher.psd1` and merge it to `main`.
+2. Start the **Publish** workflow on `main`: in the Actions tab, or with `gh workflow run publish.yml`. It runs the tests
+   and then publishes with the repository secret `PSGALLERY_API_KEY`.
 
-A published version cannot be replaced, only hidden. Agents never publish and never ask for the API key.
+A published version cannot be replaced, only hidden. Agents start the workflow only when the owner asks for that release, and
+never ask for the API key.
 
 ## Rules
 
