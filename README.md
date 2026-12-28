@@ -58,8 +58,9 @@ moving the folder, and use `./install.ps1 -Uninstall` to uninstall.
 | `ccl update` | Update to the latest version |
 | `ccl help` | Show the commands and keys |
 
-In the launcher, type to search repository names and session titles, move with the arrow keys, jump between
-the two lists with Tab, open with Enter and leave with Esc.
+The launcher has two tabs: **Resume** with your sessions and **New session** with your pinned repositories. Switch between
+them with the left and right arrow keys. Type to search the open tab, move with the up and down arrow keys, open with
+Enter and leave with Esc.
 
 Your pins are in `~/.claude/launcher-repos.json`.
 

@@ -5,9 +5,11 @@ $script:Project = 'https://github.com/Moarcoo/Claude-Code-Launcher'
 # Without the Id filter the Gallery answers from its search index, which lags behind and includes similar names.
 $script:Feed = "https://www.powershellgallery.com/api/v2/FindPackagesById()?id='ClaudeCodeLauncher'&`$filter=IsLatestVersion%20and%20Id%20eq%20'ClaudeCodeLauncher'"
 $script:LauncherView = @{
-    Heading     = @{ Repo = 'New session in'; Session = 'Resume' }
+    Tabs        = 'Session', 'Repo'
+    Heading     = @{ Session = 'Resume'; Repo = 'New session' }
+    Empty       = @{ Session = 'No sessions yet.'; Repo = 'No pinned repos yet. Pin one with: ccl add <folder>' }
     Placeholder = 'type a repo or title'
-    Hint        = '↑↓ move · Tab next section · type to search · Enter open · Esc quit'
+    Hint        = '←→ switch tab · ↑↓ move · type to search · Enter open · Esc quit'
 }
 $script:SetupView = @{
     Heading     = @{ Pinned = 'Pinned now'; Claude = 'Recent Claude Code folders'; Recent = 'Recently used folders' }
@@ -520,11 +522,12 @@ function Limit-Text([string] $Text, [int] $Width) {
     else { $Text.Substring(0, $Width - 1) + '…' }
 }
 
-function Format-Screen([object[]] $Item, [int] $Selected, [string] $Filter, [int] $Width, [int] $Height, [hashtable] $View = $script:LauncherView) {
+function Format-Screen([object[]] $Item, [int] $Selected, [string] $Filter, [int] $Width, [int] $Height, [hashtable] $View = $script:LauncherView, [string] $Tab) {
     $esc = [char] 27
-    $dim, $blue, $yellow, $bold, $reset = "$esc[2m", "$esc[38;2;95;175;255m", "$esc[33m", "$esc[1m", "$esc[0m"
+    $dim, $blue, $yellow, $bold, $inverse, $reset = "$esc[2m", "$esc[38;2;95;175;255m", "$esc[33m", "$esc[1m", "$esc[7m", "$esc[0m"
     $Width = [Math]::Max($Width - 1, 1)
-    $notice = $Height -gt 5 ? $View['Notice'] : $null
+    $tabs = @(if ($Height -gt 5) { $View['Tabs'] })
+    $notice = $Height -gt ($tabs ? 6 : 5) ? $View['Notice'] : $null
 
     $labelWidth = [Math]::Min(42, [int]($Width / 3))
     $boxWidth = 0
@@ -540,7 +543,7 @@ function Format-Screen([object[]] $Item, [int] $Selected, [string] $Filter, [int
     $section = $null
     for ($i = 0; $i -lt $Item.Count; $i++) {
         $current = $Item[$i]
-        if ($current.Kind -ne $section) {
+        if (-not $View['Tabs'] -and $current.Kind -ne $section) {
             if ($section) { $rows.Add('') }
             $section = $current.Kind
             $rows.Add("$dim$(Limit-Text $View.Heading[$section] $Width)$reset")
@@ -558,15 +561,24 @@ function Format-Screen([object[]] $Item, [int] $Selected, [string] $Filter, [int
             $rows.Add("  $dim$($age.PadLeft(4))$reset  $label  $dim$title$reset")
         }
     }
-    if (-not $Item) { $rows.Add("${dim}Nothing matches.$reset") }
+    if (-not $Item) {
+        $message = $Tab -and -not $Filter ? $View.Empty[$Tab] : 'Nothing matches.'
+        $rows.Add("$dim$(Limit-Text $message $Width)$reset")
+    }
 
-    $body = [Math]::Max($Height - 4 - ($notice ? 1 : 0), 1)
+    $body = [Math]::Max($Height - 4 - ($notice ? 1 : 0) - ($tabs ? 1 : 0), 1)
     $top = [Math]::Max(0, [Math]::Min($selectedRow - [int][Math]::Floor($body / 2), $rows.Count - $body))
 
     $search = $Filter ? (Limit-Text $Filter ($Width - 8)) : ($dim + (Limit-Text $View.Placeholder ($Width - 8)))
     if ($notice) { $yellow + (Limit-Text $notice $Width) + $reset }
     "${bold}Search:$reset $search$reset"
     ''
+    if ($tabs) {
+        $tabWidth = [int][Math]::Floor($Width / $tabs.Count) - 2
+        -join ($tabs | ForEach-Object {
+            ($_ -eq $Tab ? "$blue$bold$inverse" : $dim) + " $(Limit-Text $View.Heading[$_] $tabWidth) $reset"
+        })
+    }
     $rows | Select-Object -Skip $top -First $body
     ''
     $dim + (Limit-Text $View.Hint $Width) + $reset
@@ -591,13 +603,15 @@ function Step-Selection([object[]] $Item, [int] $Selected, [ConsoleKey] $Key, [i
     $Selected
 }
 
-function Read-Choice([object[]] $Item, [scriptblock] $ReadKey, [scriptblock] $Draw, [switch] $Multiple) {
+function Read-Choice([object[]] $Item, [scriptblock] $ReadKey, [scriptblock] $Draw, [switch] $Multiple, [string[]] $Tabs) {
     $filter = ''
     $selected = 0
-    $visible = @($Item)
+    # Starts on the first tab that has something to open.
+    $tab = @($Tabs | Where-Object { $_ -in $Item.Kind }) + @($Tabs) | Select-Object -First 1
+    $visible = @($Item | Where-Object { -not $tab -or $_.Kind -eq $tab })
 
     while ($true) {
-        & $Draw $visible $selected $filter
+        & $Draw $visible $selected $filter $tab
         $key = & $ReadKey
 
         if ($key.Key -eq 'Escape') {
@@ -618,6 +632,10 @@ function Read-Choice([object[]] $Item, [scriptblock] $ReadKey, [scriptblock] $Dr
             if (-not $filter) { continue }
             $filter = $filter.Substring(0, $filter.Length - 1)
         }
+        elseif ($Tabs -and $key.Key -in 'LeftArrow', 'RightArrow', 'Tab') {
+            $step = $key.Key -eq 'LeftArrow' ? -1 : 1
+            $tab = $Tabs[($Tabs.IndexOf($tab) + $step + $Tabs.Count) % $Tabs.Count]
+        }
         elseif ($key.KeyChar -and -not [char]::IsControl($key.KeyChar)) {
             $filter += $key.KeyChar
         }
@@ -626,7 +644,7 @@ function Read-Choice([object[]] $Item, [scriptblock] $ReadKey, [scriptblock] $Dr
             continue
         }
 
-        $visible = @(Select-Item $Item $filter)
+        $visible = @(Select-Item @($Item | Where-Object { -not $tab -or $_.Kind -eq $tab }) $filter)
         $selected = 0
     }
 }
@@ -634,8 +652,8 @@ function Read-Choice([object[]] $Item, [scriptblock] $ReadKey, [scriptblock] $Dr
 function Show-Picker([object[]] $Item, [hashtable] $View = $script:LauncherView, [switch] $Multiple) {
     $esc = [char] 27
     $draw = {
-        param($visible, $selected, $filter)
-        $lines = Format-Screen $visible $selected $filter ([Console]::WindowWidth) ([Console]::WindowHeight) $View
+        param($visible, $selected, $filter, $tab)
+        $lines = Format-Screen $visible $selected $filter ([Console]::WindowWidth) ([Console]::WindowHeight) $View $tab
         [Console]::Write("$esc[H" + (($lines | ForEach-Object { "$_$esc[K" }) -join "`r`n") + "$esc[J")
     }
 
@@ -645,7 +663,7 @@ function Show-Picker([object[]] $Item, [hashtable] $View = $script:LauncherView,
         [Console]::OutputEncoding = [Text.Encoding]::UTF8
         [Console]::TreatControlCAsInput = $true
         [Console]::Write("$esc[?1049h$esc[?25l")
-        Read-Choice $Item { [Console]::ReadKey($true) } $draw -Multiple:$Multiple
+        Read-Choice $Item { [Console]::ReadKey($true) } $draw -Multiple:$Multiple -Tabs $View['Tabs']
     }
     finally {
         [Console]::Write("$esc[?25h$esc[?1049l")
@@ -682,8 +700,8 @@ Pick a pinned repo or a previous session, then start Claude Code there.
 
 In the launcher:
   type                   Search repo names and session titles
+  Left, Right            Switch between Resume and New session
   Up, Down               Move
-  Tab                    Jump between repos and sessions
   Enter                  Open
   Esc                    Clear the search, then quit
 
