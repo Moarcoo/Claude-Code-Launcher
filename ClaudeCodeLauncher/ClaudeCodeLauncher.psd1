@@ -13,6 +13,7 @@
         PSData = @{
             Tags       = @('Claude', 'ClaudeCode', 'launcher', 'sessions')
             ProjectUri = 'https://github.com/Moarcoo/Claude-Code-Launcher'
+            LicenseUri = 'https://github.com/Moarcoo/Claude-Code-Launcher/blob/main/LICENSE'
         }
     }
 }

@@ -16,7 +16,7 @@ $folder = Join-Path $staging 'ClaudeCodeLauncher'
 
 try {
     New-Item -ItemType Directory -Force -Path $dist, $folder | Out-Null
-    foreach ($item in 'install.cmd', 'install.ps1', 'ccl.ps1', 'README.md', 'bin', 'ClaudeCodeLauncher') {
+    foreach ($item in 'install.cmd', 'install.ps1', 'ccl.ps1', 'README.md', 'LICENSE', 'bin', 'ClaudeCodeLauncher') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $item) -Destination $folder -Recurse
     }
     Compress-Archive -LiteralPath $folder -DestinationPath $zip -Force
