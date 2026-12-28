@@ -5,12 +5,13 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'Add')] [string[]] $Add,
     [Parameter(Mandatory, ParameterSetName = 'Remove')] [string[]] $Remove,
     [Parameter(ParameterSetName = 'Pick')] [int] $Sessions,
+    [Parameter(Mandatory, ParameterSetName = 'Update')] [switch] $Update,
     [Parameter(Mandatory, ParameterSetName = 'Help')] [Alias('h', '-help')] [switch] $Help
 )
 
-Import-Module (Join-Path $PSScriptRoot 'ClaudeLauncher' 'ClaudeLauncher.psd1')
+Import-Module (Join-Path $PSScriptRoot 'ClaudeCodeLauncher' 'ClaudeCodeLauncher.psd1')
 try {
-    Start-ClaudeLauncher @PSBoundParameters
+    Start-ClaudeCodeLauncher @PSBoundParameters
 }
 catch {
     Write-Host $_.Exception.Message -ForegroundColor Yellow

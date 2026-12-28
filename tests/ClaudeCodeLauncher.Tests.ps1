@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $root = Join-Path ([IO.Path]::GetTempPath()) "claude-launcher-$([guid]::NewGuid())"
 $previousHome = $env:CLAUDE_CONFIG_DIR
 $env:CLAUDE_CONFIG_DIR = Join-Path $root 'home'
-$module = Import-Module (Join-Path $PSScriptRoot '../ClaudeLauncher/ClaudeLauncher.psd1') -Force -PassThru
+$module = Import-Module (Join-Path $PSScriptRoot '../ClaudeCodeLauncher/ClaudeCodeLauncher.psd1') -Force -PassThru
 $script:failed = 0
 
 function Assert-Equal($Name, $Expected, $Actual) {
@@ -111,6 +111,65 @@ try {
         $env:PATH = $path
     }
 
+    $entry = "<id>https://www.powershellgallery.com/api/v2/Packages(Id='{0}',Version='{1}')</id>"
+    $feed = ($entry -f 'ClaudeCodeLauncherHelper', '500.0'), ($entry -f 'ClaudeCodeLauncher', '99.1.0') -join "`n"
+    Assert-Equal 'latest version, not of a similar package' '99.1.0' "$(& $module { param($f) Find-LatestVersion $f } $feed)"
+    Assert-Equal 'package not in the feed' $null (& $module { Find-LatestVersion '<feed></feed>' })
+
+    $notice = { param($task) Get-UpdateNotice $task }
+    $cache = Join-Path $root 'home/launcher-latest-version.txt'
+    $current = "$(& $module { Get-CurrentVersion })"
+    Assert-Equal 'no notice without a known version' $null (& $module $notice)
+    Assert-Equal 'notice for a newer version' $true ((& $module $notice ([Threading.Tasks.Task]::FromResult($feed))) -match "$current → 99\.1\.0")
+    Assert-Equal 'latest version is remembered' $true ((& $module $notice) -match '99\.1\.0')
+    Assert-Equal 'no new check on the same day' $null (& $module { Start-UpdateCheck })
+    $offline = [Threading.Tasks.Task]::FromException[string]([Net.Http.HttpRequestException]::new('offline'))
+    Assert-Equal 'offline keeps the remembered version' $true ((& $module $notice $offline) -match '99\.1\.0')
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    & $module $notice ([Threading.Tasks.TaskCompletionSource[string]]::new().Task) | Out-Null
+    Assert-Equal 'a slow check does not block' $true ($watch.Elapsed.TotalSeconds -lt 3)
+    Set-Content $cache $current
+    Assert-Equal 'no notice on the latest version' $null (& $module $notice)
+
+    $fromGallery = (New-Item -ItemType Directory -Force (Join-Path $root 'gallery/ClaudeCodeLauncher')).FullName
+    Assert-Equal 'installed from a zip' 'Zip' (& $module { param($f) Get-InstallKind $f } $fromGallery)
+    New-Item (Join-Path $fromGallery '..' '.git') | Out-Null
+    Assert-Equal 'installed from a clone' 'Git' (& $module { param($f) Get-InstallKind $f } $fromGallery)
+    New-Item (Join-Path $fromGallery 'PSGetModuleInfo.xml') | Out-Null
+    Assert-Equal 'installed from the gallery' 'Gallery' (& $module { param($f) Get-InstallKind $f } $fromGallery)
+
+    $update = {
+        param($kind, $feed, $installed)
+        function Invoke-WebRequest { if ($feed) { [pscustomobject]@{ Content = $feed } } else { throw 'offline' } }
+        function Update-PSResource { }
+        function Get-Module { [pscustomobject]@{ Version = [version] $installed } }
+        try { Update-Launcher $kind 6>&1 | Out-String } catch { $_.Exception.Message }
+    }
+    Assert-Equal 'update' $true ((& $module $update Gallery $feed 99.1.0) -match "from $current to 99\.1\.0")
+    Assert-Equal 'update that did not install' $true ((& $module $update Gallery $feed $current) -match 'failed')
+    Assert-Equal 'nothing to update' $true ((& $module $update Gallery ($entry -f 'ClaudeCodeLauncher', $current) $current) -match 'up to date')
+    Assert-Equal 'update offline' $true ((& $module $update Gallery '' $current) -match 'Could not check.*offline')
+    Assert-Equal 'update of a clone' $true ((& $module $update Git $feed $current) -match 'git -C .* pull')
+
+    $edit = { param($list, $folder, $remove) Edit-PathList $list $folder -Remove:$remove }
+    Assert-Equal 'adds to PATH' 'C:\a;%X%\b;D:\bin' (& $module $edit 'C:\a;%X%\b' 'D:\bin')
+    Assert-Equal 'keeps an existing PATH entry' 'D:\bin\;C:\a' (& $module $edit 'D:\bin\;C:\a' 'D:\bin')
+    Assert-Equal 'removes from PATH' 'C:\a' (& $module $edit 'C:\a;D:\bin\' 'D:\bin' $true)
+
+    $bin = & $module { param($f) New-Shim $f } (Join-Path $root 'shim')
+    $modulePath = $env:PSModulePath
+    try {
+        $env:PSModulePath = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path + [IO.Path]::PathSeparator + $modulePath
+        $shim = Join-Path $bin '../ccl.ps1'
+        Assert-Equal 'command for other shells takes arguments' $repoB (& $pwsh -NoProfile -File $shim -Remove $repoA)
+        Assert-Equal 'command for other shells takes switches' $true ((& $pwsh -NoProfile -File $shim -Help | Out-String) -match 'ccl -Setup')
+        Assert-Equal 'command for other shells takes numbers' $true ((& $pwsh -NoProfile -File $shim -Sessions 0 *>&1 | Out-String) -match 'Sessions')
+        if ($IsWindows) { Assert-Equal 'command for cmd' $true ((& (Join-Path $bin 'ccl.cmd') -Help | Out-String) -match 'ccl -Setup') }
+    }
+    finally {
+        $env:PSModulePath = $modulePath
+    }
+
     $gitRepo = (New-Item -ItemType Directory -Force (Join-Path $root 'repos/Git')).FullName
     $deep = (New-Item -ItemType Directory -Force (Join-Path $gitRepo 'src/deep')).FullName
     New-Item -ItemType Directory -Force (Join-Path $gitRepo '.git') | Out-Null
@@ -153,6 +212,10 @@ try {
         $lines = @(& $module { param($i, $w, $h) Format-Screen $i 1 '' $w $h $script:SetupView } $setup $size[0] $size[1])
         $plain = $lines -replace '\x1b\[[0-9;]*m'
         Assert-Equal "setup fits $($size -join 'x')" $true ($lines.Count -le $size[1] -and -not ($plain | Where-Object Length -ge $size[0]))
+        $withNotice = @(& $module { param($i, $w, $h) Format-Screen $i 1 '' $w $h ($script:LauncherView + @{ Notice = 'Update available: ' + 'x' * 200 }) } $items $size[0] $size[1])
+        $plainNotice = $withNotice -replace '\x1b\[[0-9;]*m'
+        Assert-Equal "notice fits $($size -join 'x')" $true ($withNotice.Count -le $size[1] -and -not ($plainNotice | Where-Object Length -ge $size[0]))
+        Assert-Equal "notice on top $($size -join 'x')" ($size[1] -gt 5) ($plainNotice[0] -match '^Update available')
         Assert-Equal "setup shows the selected box $($size -join 'x')" 1 @($plain -match '^❯.*\[x\]').Count
     }
 }

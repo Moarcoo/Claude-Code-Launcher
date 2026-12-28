@@ -1,6 +1,6 @@
 # AGENTS.md
 
-`ccl` is a terminal launcher for Claude Code: pick a pinned repository or resume an earlier session. It is a plain
+Claude Code Launcher (`ccl`) is a terminal launcher for Claude Code: pick a pinned repository or resume an earlier session. It is a plain
 PowerShell 7.2+ module without dependencies. Usage and install steps are in [README.md](README.md).
 
 ## Layout
@@ -8,27 +8,42 @@ PowerShell 7.2+ module without dependencies. Usage and install steps are in [REA
 | Path | Role |
 | --- | --- |
 | `install.cmd` | Double-click entry: makes sure PowerShell 7 exists, then runs `install.ps1` |
-| `install.ps1` | Prerequisites, user PATH, then `ccl -Setup` |
+| `install.ps1` | Install from a zip or clone: user PATH, then `ccl -Setup` |
 | `bin/ccl`, `bin/ccl.cmd` | Shims on the PATH for Git Bash/Unix and for cmd/PowerShell |
 | `ccl.ps1` | Script entry: forwards parameters to the module and prints errors as plain text |
-| `ClaudeLauncher/ClaudeLauncher.psm1` | All logic |
+| `ClaudeCodeLauncher/` | The module with all logic. This folder is what goes to the PowerShell Gallery |
 | `build.ps1` | Runs the tests and creates the zip to share in `dist/` |
-| `tests/ClaudeLauncher.Tests.ps1` | Tests, without Pester |
+| `tests/ClaudeCodeLauncher.Tests.ps1` | Tests, without Pester |
 
 ## Test
 
 ```powershell
-pwsh -NoProfile -File tests/ClaudeLauncher.Tests.ps1
+pwsh -NoProfile -File tests/ClaudeCodeLauncher.Tests.ps1
 ```
 
 Run this after every change. The tests use a temporary `CLAUDE_CONFIG_DIR`, so they leave real pins and sessions alone.
-They do not cover `install.ps1` and `install.cmd`: those change the real user PATH, so do not run them just to test.
+They do not cover `install.ps1` and `install.cmd`: those change the real user PATH, so do not run them just to test. The
+same goes for `ccl -Setup` in a Gallery install.
+
+## Release
+
+Colleagues install from the PowerShell Gallery, not from `main`. The owner of the package releases it:
+
+1. Raise `ModuleVersion` in `ClaudeCodeLauncher/ClaudeCodeLauncher.psd1`, commit and push.
+2. Run the tests.
+3. Run `Publish-PSResource -Path ./ClaudeCodeLauncher -Repository PSGallery -ApiKey (Read-Host 'API key' -MaskInput)`.
+
+A published version cannot be replaced, only hidden. Agents never publish and never ask for the API key.
 
 ## Rules
 
+- Never install Claude Code or sign the user in. Only warn, and tell the user how to do it.
+- Do not use, suggest or document piping a downloaded script into PowerShell. Microsoft Defender treats that as malware.
+- A Gallery install contains only the `ClaudeCodeLauncher/` folder, so the module must not depend on files outside it.
+- The update check may never delay the start by more than 1.5 seconds or make it fail.
 - A new file that `ccl` or the installer needs goes in the file list in `build.ps1` too, or it is missing from the zip.
-- A new `ccl` parameter goes in four places: `ccl.ps1`, `Start-ClaudeLauncher`, `Get-HelpText` and the README table.
-- Only `Start-ClaudeLauncher` and its alias `ccl` are exported. Tests reach the other functions with `& $module { ... }`.
+- A new `ccl` parameter goes in four places: `ccl.ps1`, `Start-ClaudeCodeLauncher`, `Get-HelpText` and the README table.
+- Only `Start-ClaudeCodeLauncher` and its alias `ccl` are exported. Tests reach the other functions with `& $module { ... }`.
 - `ccl` must never show a stack trace. Throw a message that tells the user what to do; `ccl.ps1` prints it and exits with 1.
 - A `claude` command that is missing or broken is an expected state. Check it with `Get-ClaudeStatus` and explain it with
   `Get-ClaudeHelpText`. `-Setup`, `-Add`, `-Remove` and `-Help` must keep working without it.
