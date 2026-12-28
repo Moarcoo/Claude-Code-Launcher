@@ -9,7 +9,7 @@ You need [Claude Code](https://code.claude.com/docs/en/setup) and [PowerShell 7.
 Run this in PowerShell 7:
 
 ```powershell
-Install-PSResource ClaudeLauncher
+Install-PSResource ClaudeCodeLauncher
 ccl -Setup
 ```
 
@@ -20,7 +20,7 @@ The suggestions are your recent Claude Code folders and your recently used folde
 recent items and the `cd` commands in your PowerShell history. For anything inside a git repository, the setup suggests
 the repository. These are read locally and not sent anywhere.
 
-On PowerShell 7.2 or 7.3, use `Install-Module ClaudeLauncher` instead.
+On PowerShell 7.2 or 7.3, use `Install-Module ClaudeCodeLauncher` instead.
 
 ### Update
 
@@ -29,7 +29,7 @@ PowerShell Gallery for the latest version once a day.
 
 ### Uninstall
 
-Run `Uninstall-PSResource ClaudeLauncher` and delete `%LOCALAPPDATA%\Programs\ClaudeLauncher`.
+Run `Uninstall-PSResource ClaudeCodeLauncher` and delete `%LOCALAPPDATA%\Programs\ClaudeCodeLauncher`.
 
 ### From a zip or a clone
 
@@ -68,11 +68,11 @@ Your pins are in `~/.claude/launcher-repos.json`.
 ## Test and build
 
 ```powershell
-pwsh -NoProfile -File tests/ClaudeLauncher.Tests.ps1
+pwsh -NoProfile -File tests/ClaudeCodeLauncher.Tests.ps1
 pwsh -NoProfile -File build.ps1
 ```
 
-The build runs the tests and creates `dist/ClaudeLauncher-<version>.zip`, for sharing `ccl` without the PowerShell Gallery.
+The build runs the tests and creates `dist/ClaudeCodeLauncher-<version>.zip`, for sharing `ccl` without the PowerShell Gallery.
 
 ---
 

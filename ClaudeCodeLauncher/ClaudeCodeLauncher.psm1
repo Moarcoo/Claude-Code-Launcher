@@ -2,7 +2,7 @@ Set-StrictMode -Version Latest
 
 $script:TailBytes = 256KB
 $script:Project = 'https://github.com/Moarcoo/Claude-Code-Launcher'
-$script:Feed = "https://www.powershellgallery.com/api/v2/FindPackagesById()?id='ClaudeLauncher'&`$filter=IsLatestVersion"
+$script:Feed = "https://www.powershellgallery.com/api/v2/FindPackagesById()?id='ClaudeCodeLauncher'&`$filter=IsLatestVersion"
 $script:LauncherView = @{
     Heading     = @{ Repo = 'New session in'; Session = 'Resume' }
     Placeholder = 'type a repo or title'
@@ -112,7 +112,7 @@ Guide: https://code.claude.com/docs/en/setup
 }
 
 function Get-CurrentVersion {
-    [version] (Import-PowerShellDataFile (Join-Path $PSScriptRoot 'ClaudeLauncher.psd1')).ModuleVersion
+    [version] (Import-PowerShellDataFile (Join-Path $PSScriptRoot 'ClaudeCodeLauncher.psd1')).ModuleVersion
 }
 
 function Get-InstallKind([string] $Folder = $PSScriptRoot) {
@@ -131,7 +131,7 @@ function Get-UpdateHint([string] $Kind) {
 
 function Find-LatestVersion([string] $Feed) {
     # The Gallery also returns packages with a similar name.
-    if ($Feed -match "Packages\(Id='ClaudeLauncher',Version='(?<version>\d+(\.\d+)+)'\)") { [version] $Matches.version }
+    if ($Feed -match "Packages\(Id='ClaudeCodeLauncher',Version='(?<version>\d+(\.\d+)+)'\)") { [version] $Matches.version }
 }
 
 function Get-VersionCachePath {
@@ -183,13 +183,13 @@ function Update-Launcher([string] $Kind = (Get-InstallKind)) {
     }
 
     if (Get-Command Update-PSResource -ErrorAction SilentlyContinue) {
-        Update-PSResource ClaudeLauncher -Repository PSGallery -TrustRepository
+        Update-PSResource ClaudeCodeLauncher -Repository PSGallery -TrustRepository
     }
     else {
-        Update-Module ClaudeLauncher -Force
+        Update-Module ClaudeCodeLauncher -Force
     }
 
-    $installed = (Get-Module ClaudeLauncher -ListAvailable | Measure-Object Version -Maximum).Maximum
+    $installed = (Get-Module ClaudeCodeLauncher -ListAvailable | Measure-Object Version -Maximum).Maximum
     if ($installed -lt $latest) { throw "Updating to $latest failed, you still have $installed." }
     Write-Host "Updated ccl from $current to $latest."
 }
@@ -238,8 +238,8 @@ function New-Shim([string] $Folder) {
     Set-Content -LiteralPath (Join-Path $Folder 'ccl.ps1') -Value @'
 $ErrorActionPreference = 'Stop'
 try {
-    Import-Module ClaudeLauncher
-    Start-ClaudeLauncher @args
+    Import-Module ClaudeCodeLauncher
+    Start-ClaudeCodeLauncher @args
 }
 catch {
     Write-Host $_.Exception.Message -ForegroundColor Yellow
@@ -459,7 +459,7 @@ function Get-SetupItem([switch] $IncludeClaude, [int] $First = 20) {
 
 function Invoke-Setup {
     if ((Get-InstallKind) -eq 'Gallery') {
-        $folder = $IsWindows ? "$env:LOCALAPPDATA\Programs\ClaudeLauncher" : (Join-Path $HOME '.local/share/claude-launcher')
+        $folder = $IsWindows ? "$env:LOCALAPPDATA\Programs\ClaudeCodeLauncher" : (Join-Path $HOME '.local/share/claude-code-launcher')
         Add-ToPath (New-Shim $folder)
     }
 
@@ -691,7 +691,7 @@ Pins are saved in $(Get-PinPath)
 "@
 }
 
-function Start-ClaudeLauncher {
+function Start-ClaudeCodeLauncher {
     <#
     .SYNOPSIS
     Pick a pinned repository or a previous session, then start Claude Code there.
@@ -762,5 +762,5 @@ function Start-ClaudeLauncher {
     }
 }
 
-Set-Alias -Name ccl -Value Start-ClaudeLauncher
-Export-ModuleMember -Function Start-ClaudeLauncher -Alias ccl
+Set-Alias -Name ccl -Value Start-ClaudeCodeLauncher
+Export-ModuleMember -Function Start-ClaudeCodeLauncher -Alias ccl

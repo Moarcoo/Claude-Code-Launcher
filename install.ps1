@@ -23,7 +23,7 @@ if ($IsWindows) {
     # Windows marks downloaded files, and PowerShell then refuses to run ccl.ps1.
     Get-ChildItem -LiteralPath $PSScriptRoot -Recurse -File | Unblock-File
 }
-$module = Import-Module (Join-Path $PSScriptRoot 'ClaudeLauncher' 'ClaudeLauncher.psd1') -Force -PassThru
+$module = Import-Module (Join-Path $PSScriptRoot 'ClaudeCodeLauncher' 'ClaudeCodeLauncher.psd1') -Force -PassThru
 
 if ($Uninstall) {
     if ($IsWindows) {

@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $root = Join-Path ([IO.Path]::GetTempPath()) "claude-launcher-$([guid]::NewGuid())"
 $previousHome = $env:CLAUDE_CONFIG_DIR
 $env:CLAUDE_CONFIG_DIR = Join-Path $root 'home'
-$module = Import-Module (Join-Path $PSScriptRoot '../ClaudeLauncher/ClaudeLauncher.psd1') -Force -PassThru
+$module = Import-Module (Join-Path $PSScriptRoot '../ClaudeCodeLauncher/ClaudeCodeLauncher.psd1') -Force -PassThru
 $script:failed = 0
 
 function Assert-Equal($Name, $Expected, $Actual) {
@@ -112,7 +112,7 @@ try {
     }
 
     $entry = "<id>https://www.powershellgallery.com/api/v2/Packages(Id='{0}',Version='{1}')</id>"
-    $feed = ($entry -f 'ClaudeLauncherHelper', '500.0'), ($entry -f 'ClaudeLauncher', '99.1.0') -join "`n"
+    $feed = ($entry -f 'ClaudeCodeLauncherHelper', '500.0'), ($entry -f 'ClaudeCodeLauncher', '99.1.0') -join "`n"
     Assert-Equal 'latest version, not of a similar package' '99.1.0' "$(& $module { param($f) Find-LatestVersion $f } $feed)"
     Assert-Equal 'package not in the feed' $null (& $module { Find-LatestVersion '<feed></feed>' })
 
@@ -131,7 +131,7 @@ try {
     Set-Content $cache $current
     Assert-Equal 'no notice on the latest version' $null (& $module $notice)
 
-    $fromGallery = (New-Item -ItemType Directory -Force (Join-Path $root 'gallery/ClaudeLauncher')).FullName
+    $fromGallery = (New-Item -ItemType Directory -Force (Join-Path $root 'gallery/ClaudeCodeLauncher')).FullName
     Assert-Equal 'installed from a zip' 'Zip' (& $module { param($f) Get-InstallKind $f } $fromGallery)
     New-Item (Join-Path $fromGallery '..' '.git') | Out-Null
     Assert-Equal 'installed from a clone' 'Git' (& $module { param($f) Get-InstallKind $f } $fromGallery)
@@ -147,7 +147,7 @@ try {
     }
     Assert-Equal 'update' $true ((& $module $update Gallery $feed 99.1.0) -match "from $current to 99\.1\.0")
     Assert-Equal 'update that did not install' $true ((& $module $update Gallery $feed $current) -match 'failed')
-    Assert-Equal 'nothing to update' $true ((& $module $update Gallery ($entry -f 'ClaudeLauncher', $current) $current) -match 'up to date')
+    Assert-Equal 'nothing to update' $true ((& $module $update Gallery ($entry -f 'ClaudeCodeLauncher', $current) $current) -match 'up to date')
     Assert-Equal 'update offline' $true ((& $module $update Gallery '' $current) -match 'Could not check.*offline')
     Assert-Equal 'update of a clone' $true ((& $module $update Git $feed $current) -match 'git -C .* pull')
 
