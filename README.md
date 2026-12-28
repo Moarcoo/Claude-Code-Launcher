@@ -9,7 +9,7 @@ You need [Claude Code](https://code.claude.com/docs/en/setup) and [PowerShell 7.
 Run this in PowerShell 7:
 
 ```powershell
-Install-PSResource ClaudeCodeLauncher
+Install-PSResource ClaudeCodeLauncher -Repository PSGallery -TrustRepository
 ccl -Setup
 ```
 
