@@ -2,7 +2,8 @@ Set-StrictMode -Version Latest
 
 $script:TailBytes = 256KB
 $script:Project = 'https://github.com/Moarcoo/Claude-Code-Launcher'
-$script:Feed = "https://www.powershellgallery.com/api/v2/FindPackagesById()?id='ClaudeCodeLauncher'&`$filter=IsLatestVersion"
+# Without the Id filter the Gallery answers from its search index, which lags behind and includes similar names.
+$script:Feed = "https://www.powershellgallery.com/api/v2/FindPackagesById()?id='ClaudeCodeLauncher'&`$filter=IsLatestVersion%20and%20Id%20eq%20'ClaudeCodeLauncher'"
 $script:LauncherView = @{
     Heading     = @{ Repo = 'New session in'; Session = 'Resume' }
     Placeholder = 'type a repo or title'
@@ -130,7 +131,6 @@ function Get-UpdateHint([string] $Kind) {
 }
 
 function Find-LatestVersion([string] $Feed) {
-    # The Gallery also returns packages with a similar name.
     if ($Feed -match "Packages\(Id='ClaudeCodeLauncher',Version='(?<version>\d+(\.\d+)+)'\)") { [version] $Matches.version }
 }
 
