@@ -1,7 +1,7 @@
 # Claude Code Launcher
 
-`ccl` shows your pinned repositories and your recent Claude Code sessions from every project. Pick a repository to
-start a new session there, or pick a session to resume it in the folder where it began.
+`ccl` shows every folder where you used Claude Code and your recent sessions in them. Pick a folder to start a new
+session there, or pick a session to resume it in the folder where it began.
 
 It is published in the [PowerShell Gallery](https://www.powershellgallery.com/packages/ClaudeCodeLauncher).
 
@@ -17,9 +17,10 @@ Run this in any terminal, such as cmd, Git Bash or PowerShell:
 pwsh -NoProfile -Command "Install-PSResource ClaudeCodeLauncher -Repository PSGallery -TrustRepository; ccl init"
 ```
 
-`ccl init` checks whether Claude Code works, puts `ccl` on your user PATH, and lets you choose which folders to pin. Open a
-new terminal afterwards: `ccl` then works in cmd, Git Bash, Windows PowerShell and PowerShell 7. On macOS and Linux it
-prints the PATH line to add to your shell profile.
+`ccl init` checks whether Claude Code works, puts `ccl` on your user PATH, and lets you pin folders. Pinning is
+optional: skip it with Esc, because folders where you used Claude Code are in the list anyway. Open a new terminal
+afterwards: `ccl` then works in cmd, Git Bash, Windows PowerShell and PowerShell 7. On macOS and Linux it prints the
+PATH line to add to your shell profile.
 
 The suggestions are your recent Claude Code folders and your recently used folders. The latter come from the Windows list of
 recent items and the `cd` commands in your PowerShell history. For anything inside a git repository, the setup suggests
@@ -51,18 +52,18 @@ moving the folder, and use `./install.ps1 -Uninstall` to uninstall.
 | Command | What it does |
 | --- | --- |
 | `ccl` | Open the launcher |
-| `ccl init` | Choose pins from recently used folders |
-| `ccl add <folder>` | Pin a folder; wildcards work |
-| `ccl remove <folder>` | Unpin a folder; wildcards work |
+| `ccl init` | Set up `ccl` and choose folders to pin |
+| `ccl add <folder>` | Pin a folder, so it is always listed, also without a session; wildcards work |
+| `ccl remove <folder>` | Unpin a folder; it stays listed while it has sessions; wildcards work |
 | `ccl sessions 200` | Open the launcher with 200 recent sessions instead of 50 |
 | `ccl update` | Update to the latest version |
 | `ccl help` | Show the commands and keys |
 
 The launcher has three tabs, each with the last used at the top:
 
-- **Recent**: your sessions and pinned repositories together
+- **Recent**: your sessions and folders together
 - **Resume**: your sessions
-- **New session**: your pinned repositories; those without a session yet are at the end
+- **New session**: every folder with a session, plus your pins; pins without a session are at the end
 
 Switch between them with the left and right arrow keys. Type to search the open tab, move with the up and down arrow keys,
 open with Enter and leave with Esc.
@@ -71,10 +72,11 @@ Your pins are in `~/.claude/launcher-repos.json`.
 
 ## Limits
 
-- Claude Code deletes transcripts after 30 days by default, and those sessions leave the list too.
+- Claude Code deletes transcripts after 30 days by default, and those sessions leave the list too. So do
+  folders without any session left, unless you pinned them.
 - Automated sessions (`claude -p` and the Agent SDK) are left out.
 - Session titles come from Claude Code's transcript files. Their format is undocumented, so an update to Claude Code can
-  break the session list. The repository list then still works, but no longer shows the last used first.
+  break the lists. Pinned folders then still work.
 
 ## Test and build
 

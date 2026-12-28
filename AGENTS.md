@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Claude Code Launcher (`ccl`) is a terminal launcher for Claude Code: pick a pinned repository or resume an earlier
+Claude Code Launcher (`ccl`) is a terminal launcher for Claude Code: pick a folder or resume an earlier
 session. It is a plain PowerShell 7.2+ module without dependencies. Usage and install steps are in [README.md](README.md).
 
 ## Layout

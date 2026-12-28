@@ -59,7 +59,7 @@ try {
 
     Assert-Equal 'worktree label' 'Repo (worktree)' (& $module { Get-RepoLabel 'D:\x\Repo\.claude\worktrees\name' })
 
-    Assert-Equal 'no pins at first' 0 @(& $module { Get-RepoItem }).Count
+    Assert-Equal 'lists folders with sessions without a pin' $repoA (& $module { Get-RepoItem }).Path
     Assert-Equal 'pin by wildcard' $repoA, $repoB (ccl add (Join-Path $root 'repos/*'))
     Assert-Equal 'pin twice' $repoA, $repoB (ccl add $repoA)
     Assert-Equal 'unpin' $repoB (ccl remove $repoA)
@@ -77,6 +77,12 @@ try {
     Assert-Equal 'a worktree counts as use of its repo' 'Alpha True', 'Beta True' (& $module $getRepos)
     (Get-Item (Join-Path $root 'home/projects/worktree/moved.jsonl')).LastWriteTime = Get-Date
     Assert-Equal 'repos sorted by last use' 'Beta True', 'Alpha True' (& $module $getRepos)
+    ccl remove (Join-Path $root 'repos/*') | Out-Null
+    Assert-Equal 'folders without pins, a worktree as its repo' 'Beta True', 'Alpha True' (& $module $getRepos)
+    New-Transcript 'gone' 1 @{ type = 'user'; cwd = "$repoB-gone"; entrypoint = 'cli' }
+    Move-Item (Join-Path $project 'gone.jsonl') (Join-Path $root 'home/projects/worktree/moved.jsonl') -Force
+    Assert-Equal 'leaves out a folder that is gone' 'Alpha True' (& $module $getRepos)
+    ccl add $repoA, $repoB | Out-Null
     Remove-Item (Join-Path $root 'home/projects/worktree') -Recurse
 
     # Alpha gets the time of its last session with a prompt, Beta was never used.

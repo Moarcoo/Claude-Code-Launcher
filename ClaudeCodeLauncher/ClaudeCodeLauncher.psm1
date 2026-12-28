@@ -7,7 +7,7 @@ $script:Feed = "https://www.powershellgallery.com/api/v2/FindPackagesById()?id='
 $script:LauncherView = @{
     Tabs        = 'Recent', 'Session', 'Repo'
     Heading     = @{ Recent = 'Recent'; Session = 'Resume'; Repo = 'New session' }
-    Empty       = @{ Recent = 'Nothing used yet.'; Session = 'No sessions yet.'; Repo = 'No pinned repos yet. Pin one with: ccl add <folder>' }
+    Empty       = @{ Recent = 'Nothing used yet.'; Session = 'No sessions yet.'; Repo = 'No folders yet. Pin one with: ccl add <folder>' }
     Placeholder = 'type a repo or title'
     Hint        = '←→ switch tab · ↑↓ move · type to search · Enter open · Esc quit'
 }
@@ -491,24 +491,28 @@ function Invoke-Setup {
     Write-Host "Pinned folders: $($chosen.Count). Change them with: ccl init"
 }
 
+# Every folder with a Claude Code session, plus the pins, which can be folders without one.
 function Get-RepoItem {
-    $pinned = @(Get-PinnedRepo)
-    if (-not $pinned) { return }
-
     # The newest comes first, so the first time found for a folder is its last use.
-    $lastUse = @{}
+    $lastUse = [ordered]@{}
     foreach ($folder in Get-ClaudeFolder) {
-        $key = [IO.Path]::TrimEndingDirectorySeparator($folder.Path)
-        if (-not $lastUse.ContainsKey($key)) { $lastUse[$key] = $folder.Time }
+        $path = [IO.Path]::TrimEndingDirectorySeparator($folder.Path)
+        if (-not $lastUse.Contains($path)) { $lastUse[$path] = $folder.Time }
     }
 
-    $items = foreach ($path in $pinned) {
+    # A folder that is gone cannot be opened. An unreachable network share can block for many seconds, so it is not checked.
+    $paths = @($lastUse.Keys | Where-Object { $_ -match '^[\\/]{2}' -or (Test-Path -LiteralPath $_ -PathType Container) })
+    foreach ($pin in @(Get-PinnedRepo)) {
+        $path = [IO.Path]::TrimEndingDirectorySeparator($pin)
+        if ($path -notin $paths) { $paths += $path }
+    }
+
+    $items = foreach ($path in $paths) {
         [pscustomobject]@{
-            Kind = 'Repo'; Id = $null; Path = $path; Repo = Get-RepoLabel $path; Title = $path
-            Time = $lastUse[[IO.Path]::TrimEndingDirectorySeparator($path)]
+            Kind = 'Repo'; Id = $null; Path = $path; Repo = Get-RepoLabel $path; Title = $path; Time = $lastUse[$path]
         }
     }
-    # Stable, so repos that were never used stay in the order of the pins, at the end.
+    # Stable, so pins that were never used stay in their own order, at the end.
     $items | Sort-Object Time -Descending -Stable
 }
 
@@ -710,18 +714,18 @@ function Invoke-Choice([object] $Choice) {
 
 function Get-HelpText {
     @"
-Pick a pinned repo or a previous session, then start Claude Code there.
+Pick a folder or a previous session, then start Claude Code there.
 
   ccl                    Open the launcher
-  ccl init               Choose pins from recently used folders
-  ccl add <folder>       Pin a folder; wildcards work
+  ccl init               Set up ccl and choose folders to pin
+  ccl add <folder>       Always show a folder, also without a session; wildcards work
   ccl remove <folder>    Unpin a folder; wildcards work
   ccl sessions <count>   Open the launcher with more or fewer than 50 recent sessions
   ccl update             Update to the latest version
   ccl help               Show this help
 
 In the launcher:
-  type                   Search repo names and session titles
+  type                   Search folder names and session titles
   Left, Right            Switch between Recent, Resume and New session
   Up, Down               Move
   Enter                  Open
@@ -739,7 +743,7 @@ function Open-Launcher([int] $Sessions = 50) {
     $check = Start-UpdateCheck
     $items = @(Get-RepoItem) + @(Get-ClaudeSession $Sessions)
     if (-not $items) {
-        Write-Host 'No pinned repos or sessions yet. Choose repos to pin with: ccl init'
+        Write-Host 'No sessions yet. Run claude in a folder first, or pin one with: ccl add <folder>'
         return
     }
 
@@ -750,7 +754,7 @@ function Open-Launcher([int] $Sessions = 50) {
 function Start-ClaudeCodeLauncher {
     <#
     .SYNOPSIS
-    Pick a pinned repository or a previous session, then start Claude Code there.
+    Pick a folder or a previous session, then start Claude Code there.
     .EXAMPLE
     ccl
     .EXAMPLE
