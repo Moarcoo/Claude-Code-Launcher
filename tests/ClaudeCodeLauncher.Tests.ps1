@@ -23,9 +23,9 @@ function New-Key($Key, $Char = 0, [switch] $Control) {
     [ConsoleKeyInfo]::new([char] $Char, $Key, $false, $false, $Control)
 }
 
-function Invoke-Picker($Item, [object[]] $Keys, [switch] $Multiple) {
+function Invoke-Picker($Item, [object[]] $Keys, [switch] $Multiple, [string[]] $Tabs) {
     $queue = [Collections.Queue]::new($Keys)
-    & $module { param($i, $k, $m) Read-Choice $i { $k.Dequeue() }.GetNewClosure() {} -Multiple:$m } $Item $queue $Multiple
+    & $module { param($i, $k, $m, $t) Read-Choice $i { $k.Dequeue() }.GetNewClosure() {} -Multiple:$m -Tabs $t } $Item $queue $Multiple $Tabs
 }
 
 function Get-Status($VersionExit, $AuthExit, [switch] $SkipSignIn) {
@@ -70,7 +70,7 @@ try {
 
     $items = @(& $module { Get-RepoItem }) + @($sessions)
     Assert-Equal 'enter opens the first' $repoA (Invoke-Picker $items (New-Key Enter)).Path
-    Assert-Equal 'tab goes to sessions' 'ai' (Invoke-Picker $items (New-Key Tab), (New-Key Enter)).Id
+    Assert-Equal 'tab goes to the next section' 'ai' (Invoke-Picker $items (New-Key Tab), (New-Key Enter)).Id
     Assert-Equal 'down, down, up' $repoB (Invoke-Picker $items (New-Key DownArrow), (New-Key DownArrow), (New-Key UpArrow), (New-Key Enter)).Path
     Assert-Equal 'up wraps to the end' 'quoted' (Invoke-Picker $items (New-Key UpArrow), (New-Key Enter)).Id
     Assert-Equal 'filter' 'custom' (Invoke-Picker $items (New-Key R 'r'), (New-Key E 'e'), (New-Key N 'n'), (New-Key Enter)).Id
@@ -78,8 +78,24 @@ try {
     Assert-Equal 'escape clears, then quits' 0 @(Invoke-Picker $items (New-Key A 'a'), (New-Key Escape), (New-Key Escape)).Count
     Assert-Equal 'ctrl+c quits' 0 @(Invoke-Picker $items (New-Key C 3 -Control)).Count
 
-    foreach ($size in @(120, 30), @(40, 8), @(20, 5)) {
-        $lines = @(& $module { param($i, $w, $h) Format-Screen $i 4 '' $w $h } $items $size[0] $size[1])
+    $tabs = & $module { $script:LauncherView.Tabs }
+    Assert-Equal 'starts on the resume tab' 'ai' (Invoke-Picker $items (New-Key Enter) -Tabs $tabs).Id
+    foreach ($key in 'RightArrow', 'LeftArrow', 'Tab') {
+        Assert-Equal "$key switches to new" $repoA (Invoke-Picker $items (New-Key $key), (New-Key Enter) -Tabs $tabs).Path
+        Assert-Equal "$key twice returns to resume" 'ai' (Invoke-Picker $items (New-Key $key), (New-Key $key), (New-Key Enter) -Tabs $tabs).Id
+    }
+    Assert-Equal 'moving stays in the tab' $repoB (Invoke-Picker $items (New-Key RightArrow), (New-Key UpArrow), (New-Key Enter) -Tabs $tabs).Path
+    Assert-Equal 'switching keeps the search' $repoB (Invoke-Picker $items (New-Key B 'b'), (New-Key E 'e'), (New-Key T 't'), (New-Key RightArrow), (New-Key Enter) -Tabs $tabs).Path
+    Assert-Equal 'starts on new without sessions' $repoA (Invoke-Picker $items[0..1] (New-Key Enter) -Tabs $tabs).Path
+    Assert-Equal 'enter in an empty tab waits' $repoA (Invoke-Picker $items[0..1] (New-Key LeftArrow), (New-Key Enter), (New-Key LeftArrow), (New-Key Enter) -Tabs $tabs).Path
+
+    $screen = { param($i, $f, $t) (Format-Screen $i 0 $f 80 20 -Tab $t) -join "`n" }
+    Assert-Equal 'highlights the open tab' $true ((& $module $screen $sessions '' Session) -match '\x1b\[7m Resume ' -and (& $module $screen $items[0..1] '' Repo) -match '\x1b\[7m New session ')
+    Assert-Equal 'empty tab explains itself' $true ((& $module $screen @() '' Repo) -match 'ccl add')
+    Assert-Equal 'search without a match' $true ((& $module $screen @() 'x' Repo) -match 'Nothing matches')
+
+    foreach ($size in @(120, 30), @(40, 8), @(40, 6), @(20, 6), @(20, 5)) {
+        $lines = @(& $module { param($i, $w, $h) Format-Screen $i 4 '' $w $h -Tab Session } $sessions $size[0] $size[1])
         $plain = $lines -replace '\x1b\[[0-9;]*m'
         Assert-Equal "fits $($size -join 'x')" $true ($lines.Count -le $size[1] -and -not ($plain | Where-Object Length -ge $size[0]))
         Assert-Equal "selection in view $($size -join 'x')" 1 @($plain -match '^❯').Count
@@ -222,14 +238,14 @@ try {
     Assert-Equal 'space toggles' $false, $true, $false $setup.Checked
     Assert-Equal 'escape skips the selection' 0 @(Invoke-Picker $setup (New-Key Escape) -Multiple).Count
 
-    foreach ($size in @(120, 30), @(40, 8), @(20, 5)) {
+    foreach ($size in @(120, 30), @(40, 8), @(20, 7), @(20, 6), @(20, 5)) {
         $lines = @(& $module { param($i, $w, $h) Format-Screen $i 1 '' $w $h $script:SetupView } $setup $size[0] $size[1])
         $plain = $lines -replace '\x1b\[[0-9;]*m'
         Assert-Equal "setup fits $($size -join 'x')" $true ($lines.Count -le $size[1] -and -not ($plain | Where-Object Length -ge $size[0]))
-        $withNotice = @(& $module { param($i, $w, $h) Format-Screen $i 1 '' $w $h ($script:LauncherView + @{ Notice = 'Update available: ' + 'x' * 200 }) } $items $size[0] $size[1])
+        $withNotice = @(& $module { param($i, $w, $h) Format-Screen $i 1 '' $w $h ($script:LauncherView + @{ Notice = 'Update available: ' + 'x' * 200 }) Session } $sessions $size[0] $size[1])
         $plainNotice = $withNotice -replace '\x1b\[[0-9;]*m'
         Assert-Equal "notice fits $($size -join 'x')" $true ($withNotice.Count -le $size[1] -and -not ($plainNotice | Where-Object Length -ge $size[0]))
-        Assert-Equal "notice on top $($size -join 'x')" ($size[1] -gt 5) ($plainNotice[0] -match '^Update available')
+        Assert-Equal "notice on top $($size -join 'x')" ($size[1] -gt 6) ($plainNotice[0] -match '^Update available')
         Assert-Equal "setup shows the selected box $($size -join 'x')" 1 @($plain -match '^❯.*\[x\]').Count
     }
 }
