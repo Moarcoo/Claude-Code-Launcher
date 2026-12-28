@@ -162,9 +162,17 @@ try {
         $env:PSModulePath = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path + [IO.Path]::PathSeparator + $modulePath
         $shim = Join-Path $bin '../ccl.ps1'
         Assert-Equal 'command for other shells takes arguments' $repoB (& $pwsh -NoProfile -File $shim -Remove $repoA)
-        Assert-Equal 'command for other shells takes switches' $true ((& $pwsh -NoProfile -File $shim -Help | Out-String) -match 'ccl -Setup')
+        Assert-Equal 'command for other shells takes switches' $true ((& $pwsh -NoProfile -File $shim -Help | Out-String) -match 'ccl init')
         Assert-Equal 'command for other shells takes numbers' $true ((& $pwsh -NoProfile -File $shim -Sessions 0 *>&1 | Out-String) -match 'Sessions')
-        if ($IsWindows) { Assert-Equal 'command for cmd' $true ((& (Join-Path $bin 'ccl.cmd') -Help | Out-String) -match 'ccl -Setup') }
+        foreach ($entry in $shim, (Join-Path $PSScriptRoot '../ccl.ps1')) {
+            foreach ($argument in 'init', '-Setup') {
+                $output = & $pwsh -NoProfile -File $entry $argument *>&1 | Out-String
+                Assert-Equal "$argument starts the setup" $true ($output -match 'needs an interactive terminal')
+            }
+            $output = & $pwsh -NoProfile -File $entry unknown *>&1 | Out-String
+            Assert-Equal 'unknown command' $true ($LASTEXITCODE -eq 1 -and $output -match "Unknown command 'unknown'" -and $output -notmatch 'ccl\.ps1:')
+        }
+        if ($IsWindows) { Assert-Equal 'command for cmd' $true ((& (Join-Path $bin 'ccl.cmd') -Help | Out-String) -match 'ccl init') }
     }
     finally {
         $env:PSModulePath = $modulePath

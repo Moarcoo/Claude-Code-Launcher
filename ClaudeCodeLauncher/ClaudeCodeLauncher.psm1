@@ -467,7 +467,7 @@ function Invoke-Setup {
     if ($status -ne 'Ready') { Write-Host "$(Get-ClaudeHelpText $status)`n" -ForegroundColor Yellow }
 
     if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
-        Write-Host 'Choosing folders needs an interactive terminal. Run this in one: ccl -Setup'
+        Write-Host 'Choosing folders needs an interactive terminal. Run this in one: ccl init'
         return
     }
 
@@ -480,13 +480,13 @@ function Invoke-Setup {
     if ($status -ne 'Ready') { [void] (Read-Host 'Press Enter to choose folders to pin') }
 
     if (-not (Show-Picker $items $script:SetupView -Multiple)) {
-        Write-Host 'Skipped choosing folders, your pins are unchanged. Choose them later with: ccl -Setup'
+        Write-Host 'Skipped choosing folders, your pins are unchanged. Choose them later with: ccl init'
         return
     }
 
     $chosen = @($items | Where-Object Checked)
     Save-PinnedRepo @($chosen.Path | Sort-Object -Unique)
-    Write-Host "Pinned folders: $($chosen.Count). Change them with: ccl -Setup"
+    Write-Host "Pinned folders: $($chosen.Count). Change them with: ccl init"
 }
 
 function Get-RepoItem {
@@ -673,7 +673,7 @@ function Get-HelpText {
 Pick a pinned repo or a previous session, then start Claude Code there.
 
   ccl                    Open the launcher
-  ccl -Setup             Choose pins from recently used folders
+  ccl init               Choose pins from recently used folders
   ccl -Add <folder>      Pin a folder; wildcards work
   ccl -Remove <folder>   Unpin a folder; wildcards work
   ccl -Sessions <count>  List more or fewer than 50 recent sessions
@@ -698,7 +698,7 @@ function Start-ClaudeCodeLauncher {
     .EXAMPLE
     ccl
     .EXAMPLE
-    ccl -Setup
+    ccl init
     .EXAMPLE
     ccl -Add D:\Repos\*
     .EXAMPLE
@@ -706,8 +706,13 @@ function Start-ClaudeCodeLauncher {
     #>
     [CmdletBinding(DefaultParameterSetName = 'Pick', PositionalBinding = $false)]
     param(
-        # Choose pins from recently used folders.
-        [Parameter(Mandatory, ParameterSetName = 'Setup')]
+        # init: choose pins from recently used folders.
+        [Parameter(Mandatory, Position = 0, ParameterSetName = 'Init')]
+        [ValidateSet('init', ErrorMessage = "Unknown command '{0}'. See: ccl -Help")]
+        [string] $Command,
+
+        # The name of init up to version 0.1.1.
+        [Parameter(Mandatory, ParameterSetName = 'Setup', DontShow)]
         [switch] $Setup,
 
         # Folders to pin; wildcards allowed.
@@ -738,7 +743,7 @@ function Start-ClaudeCodeLauncher {
     try {
         if ($Help) { return Get-HelpText }
         if ($Update) { return Update-Launcher }
-        if ($Setup) { return Invoke-Setup }
+        if ($Command -or $Setup) { return Invoke-Setup }
         if ($Add) { Add-PinnedRepo $Add; return Get-PinnedRepo }
         if ($Remove) { Remove-PinnedRepo $Remove; return Get-PinnedRepo }
 
@@ -749,7 +754,7 @@ function Start-ClaudeCodeLauncher {
         $check = Start-UpdateCheck
         $items = @(Get-RepoItem) + @(Get-ClaudeSession $Sessions)
         if (-not $items) {
-            Write-Host 'No pinned repos or sessions yet. Choose repos to pin with: ccl -Setup'
+            Write-Host 'No pinned repos or sessions yet. Choose repos to pin with: ccl init'
             return
         }
 

@@ -10,7 +10,7 @@ Run this in PowerShell 7:
 
 ```powershell
 Install-PSResource ClaudeCodeLauncher -Repository PSGallery -TrustRepository
-ccl -Setup
+ccl init
 ```
 
 The setup checks whether Claude Code works, puts `ccl` on your user PATH for cmd and Git Bash, and lets you choose which
@@ -46,7 +46,7 @@ moving the folder, and use `./install.ps1 -Uninstall` to uninstall.
 | Command | What it does |
 | --- | --- |
 | `ccl` | Open the launcher |
-| `ccl -Setup` | Choose pins from recently used folders |
+| `ccl init` | Choose pins from recently used folders |
 | `ccl -Add <folder>` | Pin a folder; wildcards work |
 | `ccl -Remove <folder>` | Unpin a folder; wildcards work |
 | `ccl -Sessions 200` | List more than the default 50 sessions |
