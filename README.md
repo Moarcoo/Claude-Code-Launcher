@@ -3,6 +3,8 @@
 `ccl` shows your pinned repositories and your recent Claude Code sessions from every project. Pick a repository to
 start a new session there, or pick a session to resume it in the folder where it began.
 
+It is published in the [PowerShell Gallery](https://www.powershellgallery.com/packages/ClaudeCodeLauncher).
+
 ## Install
 
 You need [Claude Code](https://code.claude.com/docs/en/setup) and [PowerShell 7.4 or later](https://aka.ms/powershell).
