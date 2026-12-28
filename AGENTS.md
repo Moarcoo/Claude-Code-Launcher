@@ -58,7 +58,3 @@ never ask for the API key.
 - Strict mode is on: check that a property exists before reading an optional one.
 - `.cmd` files need CRLF line endings, `bin/ccl` needs LF.
 - Suggested folders and shell history are private: read them locally, never log or send them.
-
----
-
-generated with AI

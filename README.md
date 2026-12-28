@@ -6,21 +6,24 @@ start a new session there, or pick a session to resume it in the folder where it
 ## Install
 
 You need [Claude Code](https://code.claude.com/docs/en/setup) and [PowerShell 7.4 or later](https://aka.ms/powershell).
-Run this in PowerShell 7:
+On Windows, `winget install Microsoft.PowerShell` installs PowerShell 7. `ccl` uses it in the background, so you can keep
+using your own terminal.
 
-```powershell
-Install-PSResource ClaudeCodeLauncher -Repository PSGallery -TrustRepository
-ccl init
+Run this in any terminal, such as cmd, Git Bash or PowerShell:
+
+```
+pwsh -NoProfile -Command "Install-PSResource ClaudeCodeLauncher -Repository PSGallery -TrustRepository; ccl init"
 ```
 
-The setup checks whether Claude Code works, puts `ccl` on your user PATH for cmd and Git Bash, and lets you choose which
-folders to pin. Open a new terminal afterwards. On macOS and Linux it prints the PATH line to add to your shell profile.
+`ccl init` checks whether Claude Code works, puts `ccl` on your user PATH, and lets you choose which folders to pin. Open a
+new terminal afterwards: `ccl` then works in cmd, Git Bash, Windows PowerShell and PowerShell 7. On macOS and Linux it
+prints the PATH line to add to your shell profile.
 
 The suggestions are your recent Claude Code folders and your recently used folders. The latter come from the Windows list of
 recent items and the `cd` commands in your PowerShell history. For anything inside a git repository, the setup suggests
 the repository. These are read locally and not sent anywhere.
 
-On PowerShell 7.2 or 7.3, use `Install-Module ClaudeCodeLauncher` instead.
+On PowerShell 7.2 or 7.3, run `Install-Module ClaudeCodeLauncher` in PowerShell 7 instead, and then `ccl init`.
 
 ### Update
 
@@ -29,7 +32,7 @@ PowerShell Gallery for the latest version once a day.
 
 ### Uninstall
 
-Run `Uninstall-PSResource ClaudeCodeLauncher` and delete `%LOCALAPPDATA%\Programs\ClaudeCodeLauncher`.
+In PowerShell 7, run `Uninstall-PSResource ClaudeCodeLauncher`. Then delete `%LOCALAPPDATA%\Programs\ClaudeCodeLauncher`.
 
 ### From a zip or a clone
 
