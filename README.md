@@ -64,6 +64,9 @@ The launcher has three tabs, each with the last used at the top:
 Folders show the git branch that is checked out now, or the commit if there is none. Sessions show the branch they last
 used; resuming one does not switch branches. A narrow terminal leaves the branches out.
 
+A `*` after the branch of a folder means that it has uncommitted changes, new files included. This needs `git`, and the
+`*` appears a moment after the list, because `ccl` checks the folders in the background.
+
 Switch between the tabs with the left and right arrow keys. Type to search the open tab, also by branch, move with the up
 and down arrow keys, open with Enter and leave with Esc.
 

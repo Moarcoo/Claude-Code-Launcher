@@ -410,6 +410,63 @@ function Get-GitWorktree([string] $Path) {
     }
 }
 
+# Only git itself can tell whether a folder has uncommitted changes, which takes seconds in a large repo. So this runs in
+# the background, a few folders at a time, while the picker waits for a key.
+function New-ChangeCheck([object[]] $Item) {
+    $git = Get-Command git -CommandType Application -ErrorAction Ignore | Select-Object -First 1
+    $check = @{
+        Git = $git ? $git.Source : $null; Timeout = [timespan]::FromSeconds(10)
+        Queue = [Collections.Generic.Queue[object]]::new(); Running = [Collections.Generic.List[object]]::new()
+    }
+    if ($git) {
+        foreach ($folder in $Item) { if ($folder.Kind -eq 'Repo' -and $folder.Branch) { $check.Queue.Enqueue($folder) } }
+    }
+    $check
+}
+
+function Start-GitStatus([string] $Git, [string] $Path) {
+    $start = [Diagnostics.ProcessStartInfo]::new($Git)
+    # Without locks it cannot get in the way of a running session, and without fsmonitor it runs no command from the
+    # repo's settings. Claude Code's own worktrees are inside the repo, but are not changes to it.
+    $arguments = '-C', $Path, '--no-optional-locks', '-c', 'core.fsmonitor=false', 'status', '--porcelain', '--', ':/', ':(top,exclude).claude/worktrees'
+    $arguments | ForEach-Object { $start.ArgumentList.Add($_) }
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    # All redirected, so git cannot write to the screen or take a key.
+    $start.RedirectStandardInput = $start.RedirectStandardOutput = $start.RedirectStandardError = $true
+    [Diagnostics.Process]::Start($start)
+}
+
+function Stop-Check([object] $Run) {
+    try { if (-not $Run.Process.HasExited) { $Run.Process.Kill($true) } } catch { Write-Verbose "Could not stop git: $_" }
+    $Run.Process.Dispose()
+}
+
+# Returns whether a folder turned out to have changes, so the screen must be drawn again.
+function Update-ChangeCheck([hashtable] $Check) {
+    $found = $false
+    foreach ($run in @($Check.Running)) {
+        if (-not $run.Line.IsCompleted -and $run.Watch.Elapsed -lt $Check.Timeout) { continue }
+
+        # One line is enough: git only prints something when there are changes.
+        if ($run.Line.Status -eq 'RanToCompletion' -and $run.Line.Result) { $run.Item.Changed = $found = $true }
+        Stop-Check $run
+        [void] $Check.Running.Remove($run)
+    }
+
+    while ($Check.Running.Count -lt 4 -and $Check.Queue.Count) {
+        $item = $Check.Queue.Dequeue()
+        try {
+            $process = Start-GitStatus $Check.Git $item.Path
+            $Check.Running.Add(@{
+                Item = $item; Process = $process; Line = $process.StandardOutput.ReadLineAsync(); Watch = [Diagnostics.Stopwatch]::StartNew()
+            })
+        }
+        catch { Write-Verbose "No changes for $($item.Path): $_" }
+    }
+    $found
+}
+
 function Get-ClaudeSession([int] $First = 50) {
     $projects = Join-Path (Get-ClaudeHome) 'projects'
     if (-not (Test-Path -LiteralPath $projects)) { return }
@@ -499,7 +556,7 @@ function Get-RepoItem {
 function New-RepoItem([string] $Path, [object] $Time, [switch] $Worktree) {
     [pscustomobject]@{
         Kind = 'Repo'; Id = $null; Path = $Path; Repo = Get-RepoLabel $Path; Branch = Get-GitBranch $Path; Title = $Path
-        Time = $Time; Worktree = [bool] $Worktree
+        Time = $Time; Worktree = [bool] $Worktree; Changed = $false
     }
 }
 
@@ -553,7 +610,8 @@ function Format-Screen([object[]] $Item, [int] $Selected, [string] $Filter, [int
         $labelWidth = [Math]::Min($labelWidth, $longest)
 
         # The title needs the space more, so a narrow terminal has no branches.
-        $longest = ($Item | ForEach-Object { $_.Branch.Length } | Measure-Object -Maximum).Maximum
+        # Folders keep room for the *, so the columns stay in place when it appears.
+        $longest = ($Item | ForEach-Object { $_.Branch.Length + ($_.Kind -eq 'Repo' -and $_.Branch ? 2 : 0) } | Measure-Object -Maximum).Maximum
         $space = [Math]::Min(24, [int][Math]::Floor(($Width - $labelWidth - 10) / 3))
         if ($space -ge 10) { $branchWidth = [Math]::Min($space, $longest) }
     }
@@ -564,15 +622,17 @@ function Format-Screen([object[]] $Item, [int] $Selected, [string] $Filter, [int
         $current = $Item[$i]
         $age = $current.Time ? (Format-Age $current.Time) : ''
         $label = (Limit-Text $labels[$i] $labelWidth).PadRight($labelWidth)
-        $branch = $branchWidth ? (Limit-Text $current.Branch $branchWidth).PadRight($branchWidth) + '  ' : ''
+        $mark = $branchWidth -and $current.Kind -eq 'Repo' -and $current.Changed ? ' *' : ''
+        $branch = Limit-Text $current.Branch ($branchWidth - $mark.Length)
+        $gap = $branchWidth ? ' ' * ($branchWidth - $branch.Length - $mark.Length + 2) : ''
         $title = $Tab -eq 'Recent' -and $current.Kind -eq 'Repo' ? "New session in $($current.Title)" : $current.Title
-        $title = Limit-Text $title ($Width - $labelWidth - 10 - $branch.Length)
+        $title = Limit-Text $title ($Width - $labelWidth - 10 - ($branch + $mark + $gap).Length)
         if ($i -eq $Selected) {
             $selectedRow = $rows.Count
-            $rows.Add("$blue$bold❯ $($age.PadLeft(4))  $label  $branch$title$reset")
+            $rows.Add("$blue$bold❯ $($age.PadLeft(4))  $label  $branch$mark$gap$title$reset")
         }
         else {
-            $rows.Add("  $dim$($age.PadLeft(4))$reset  $label  $cyan$branch$reset$dim$title$reset")
+            $rows.Add("  $dim$($age.PadLeft(4))$reset  $label  $cyan$branch$yellow$mark$reset$gap$dim$title$reset")
         }
     }
     if (-not $Item) {
@@ -622,6 +682,8 @@ function Read-Choice([object[]] $Item, [scriptblock] $ReadKey, [scriptblock] $Dr
     while ($true) {
         & $Draw $visible $selected $filter $tab
         $key = & $ReadKey
+        # No key: something in the list changed.
+        if ($null -eq $key) { continue }
 
         if ($key.Key -eq 'Escape') {
             if (-not $filter) { return }
@@ -661,15 +723,26 @@ function Show-Picker([object[]] $Item, [hashtable] $View = $script:LauncherView)
         [Console]::Write("$esc[H" + (($lines | ForEach-Object { "$_$esc[K" }) -join "`r`n") + "$esc[J")
     }
 
+    $check = New-ChangeCheck $Item
+    $readKey = {
+        while (-not [Console]::KeyAvailable) {
+            if (Update-ChangeCheck $check) { return }
+            if (-not $check.Running.Count) { break }
+            Start-Sleep -Milliseconds 30
+        }
+        [Console]::ReadKey($true)
+    }
+
     $encoding = [Console]::OutputEncoding
     $ctrlC = [Console]::TreatControlCAsInput
     try {
         [Console]::OutputEncoding = [Text.Encoding]::UTF8
         [Console]::TreatControlCAsInput = $true
         [Console]::Write("$esc[?1049h$esc[?25l")
-        Read-Choice $Item { [Console]::ReadKey($true) } $draw -Tabs $View['Tabs']
+        Read-Choice $Item $readKey $draw -Tabs $View['Tabs']
     }
     finally {
+        $check.Running | ForEach-Object { Stop-Check $_ }
         [Console]::Write("$esc[?25h$esc[?1049l")
         [Console]::TreatControlCAsInput = $ctrlC
         [Console]::OutputEncoding = $encoding
@@ -708,6 +781,8 @@ In the launcher:
   Up, Down               Move
   Enter                  Open
   Esc                    Clear the search, then quit
+
+A * after a branch means that the folder has uncommitted changes.
 
 Pins are saved in $(Get-PinPath)
 "@
