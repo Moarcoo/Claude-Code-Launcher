@@ -10,7 +10,7 @@ Run this in PowerShell 7:
 
 ```powershell
 Install-PSResource ClaudeCodeLauncher -Repository PSGallery -TrustRepository
-ccl -Setup
+ccl init
 ```
 
 The setup checks whether Claude Code works, puts `ccl` on your user PATH for cmd and Git Bash, and lets you choose which
@@ -24,7 +24,7 @@ On PowerShell 7.2 or 7.3, use `Install-Module ClaudeCodeLauncher` instead.
 
 ### Update
 
-`ccl` shows a warning at the top when there is a newer version. Run `ccl -Update` to install it. To find out, `ccl` asks the
+`ccl` shows a warning at the top when there is a newer version. Run `ccl update` to install it. To find out, `ccl` asks the
 PowerShell Gallery for the latest version once a day.
 
 ### Uninstall
@@ -46,12 +46,12 @@ moving the folder, and use `./install.ps1 -Uninstall` to uninstall.
 | Command | What it does |
 | --- | --- |
 | `ccl` | Open the launcher |
-| `ccl -Setup` | Choose pins from recently used folders |
-| `ccl -Add <folder>` | Pin a folder; wildcards work |
-| `ccl -Remove <folder>` | Unpin a folder; wildcards work |
-| `ccl -Sessions 200` | List more than the default 50 sessions |
-| `ccl -Update` | Update to the latest version |
-| `ccl -Help` | Show the commands and keys |
+| `ccl init` | Choose pins from recently used folders |
+| `ccl add <folder>` | Pin a folder; wildcards work |
+| `ccl remove <folder>` | Unpin a folder; wildcards work |
+| `ccl sessions 200` | Open the launcher with 200 recent sessions instead of 50 |
+| `ccl update` | Update to the latest version |
+| `ccl help` | Show the commands and keys |
 
 In the launcher, type to search repository names and session titles, move with the arrow keys, jump between
 the two lists with Tab, open with Enter and leave with Esc.

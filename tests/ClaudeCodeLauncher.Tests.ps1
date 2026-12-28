@@ -60,13 +60,13 @@ try {
     Assert-Equal 'worktree label' 'Repo (worktree)' (& $module { Get-RepoLabel 'D:\x\Repo\.claude\worktrees\name' })
 
     Assert-Equal 'no pins at first' 0 @(& $module { Get-RepoItem }).Count
-    Assert-Equal 'pin by wildcard' $repoA, $repoB (ccl -Add (Join-Path $root 'repos/*'))
-    Assert-Equal 'pin twice' $repoA, $repoB (ccl -Add $repoA)
-    Assert-Equal 'unpin' $repoB (ccl -Remove $repoA)
-    Assert-Equal 'unpin the last' 0 @(ccl -Remove $repoB).Count
-    Assert-Equal 'pin again' $repoA, $repoB (ccl -Add $repoA, $repoB)
+    Assert-Equal 'pin by wildcard' $repoA, $repoB (ccl add (Join-Path $root 'repos/*'))
+    Assert-Equal 'pin twice' $repoA, $repoB (ccl add $repoA)
+    Assert-Equal 'unpin' $repoB (ccl remove $repoA)
+    Assert-Equal 'unpin the last' 0 @(ccl remove $repoB).Count
+    Assert-Equal 'pin again' $repoA, $repoB (ccl add $repoA, $repoB)
 
-    Assert-Equal 'help' $true ((ccl -Help) -match 'ccl -Add')
+    Assert-Equal 'help' $true ((ccl help) -match 'ccl add')
 
     $items = @(& $module { Get-RepoItem }) + @($sessions)
     Assert-Equal 'enter opens the first' $repoA (Invoke-Picker $items (New-Key Enter)).Path
@@ -161,10 +161,24 @@ try {
     try {
         $env:PSModulePath = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path + [IO.Path]::PathSeparator + $modulePath
         $shim = Join-Path $bin '../ccl.ps1'
-        Assert-Equal 'command for other shells takes arguments' $repoB (& $pwsh -NoProfile -File $shim -Remove $repoA)
-        Assert-Equal 'command for other shells takes switches' $true ((& $pwsh -NoProfile -File $shim -Help | Out-String) -match 'ccl -Setup')
-        Assert-Equal 'command for other shells takes numbers' $true ((& $pwsh -NoProfile -File $shim -Sessions 0 *>&1 | Out-String) -match 'Sessions')
-        if ($IsWindows) { Assert-Equal 'command for cmd' $true ((& (Join-Path $bin 'ccl.cmd') -Help | Out-String) -match 'ccl -Setup') }
+        Assert-Equal 'command for other shells takes arguments' $repoB (& $pwsh -NoProfile -File $shim remove $repoA)
+        Assert-Equal 'command for other shells shows the help' $true ((& $pwsh -NoProfile -File $shim help | Out-String) -match 'ccl init')
+        Assert-Equal 'command for other shells checks the number' $true ((& $pwsh -NoProfile -File $shim sessions 0 *>&1 | Out-String) -match 'from 1 to 1000')
+        foreach ($entry in $shim, (Join-Path $PSScriptRoot '../ccl.ps1')) {
+            $output = & $pwsh -NoProfile -File $entry init *>&1 | Out-String
+            Assert-Equal 'init starts the setup' $true ($output -match 'needs an interactive terminal')
+            foreach ($argument in 'unknown', '-Update') {
+                $output = & $pwsh -NoProfile -File $entry $argument *>&1 | Out-String
+                Assert-Equal "unknown command $argument" $true ($LASTEXITCODE -eq 1 -and $output -match "Unknown command '$argument'" -and $output -notmatch 'ccl\.ps1:')
+            }
+            $output = & $pwsh -NoProfile -File $entry --help *>&1 | Out-String
+            Assert-Equal '--help shows the help' $true ($output -match 'ccl add <folder>')
+            $output = & $pwsh -NoProfile -File $entry add *>&1 | Out-String
+            Assert-Equal 'add without a folder' $true ($LASTEXITCODE -eq 1 -and $output -match 'Which folder')
+            $output = & $pwsh -NoProfile -File $entry add $repoA $repoB
+            Assert-Equal 'add with several folders' $repoA, $repoB $output
+        }
+        if ($IsWindows) { Assert-Equal 'command for cmd' $true ((& (Join-Path $bin 'ccl.cmd') help | Out-String) -match 'ccl init') }
     }
     finally {
         $env:PSModulePath = $modulePath
@@ -194,13 +208,13 @@ try {
         function Get-RecentFolder { foreach ($p in $a, $b, $git, "$git/", $HOME, "$git-gone", ($IsWindows ? "$env:windir\System32" : '/')) { [pscustomobject]@{ Path = $p; Time = $null } } }
         Get-SetupItem -IncludeClaude:$claude
     }
-    ccl -Remove (Join-Path $root 'repos/*') | Out-Null
+    ccl remove (Join-Path $root 'repos/*') | Out-Null
     $setup = @(& $module $getSetup $repoA $repoB $gitRepo $true)
     Assert-Equal 'setup lists claude folders first, without duplicates' "Claude $repoA", "Recent $repoB", "Recent $gitRepo" ($setup | ForEach-Object { "$($_.Kind) $($_.Path)" })
     Assert-Equal 'first setup selects claude folders' $true, $false, $false $setup.Checked
     Assert-Equal 'setup without claude' 'Recent', 'Recent', 'Recent' (& $module $getSetup $repoA $repoB $gitRepo $false).Kind
 
-    ccl -Add $repoB | Out-Null
+    ccl add $repoB | Out-Null
     $setup = @(& $module $getSetup $repoA $repoB $gitRepo $true)
     Assert-Equal 'later setup selects only the pins' 'Pinned True', 'Claude False', 'Recent False' ($setup | ForEach-Object { "$($_.Kind) $($_.Checked)" })
 
