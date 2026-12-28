@@ -5,9 +5,9 @@ $script:Project = 'https://github.com/Moarcoo/Claude-Code-Launcher'
 # Without the Id filter the Gallery answers from its search index, which lags behind and includes similar names.
 $script:Feed = "https://www.powershellgallery.com/api/v2/FindPackagesById()?id='ClaudeCodeLauncher'&`$filter=IsLatestVersion%20and%20Id%20eq%20'ClaudeCodeLauncher'"
 $script:LauncherView = @{
-    Tabs        = 'Session', 'Repo'
-    Heading     = @{ Session = 'Resume'; Repo = 'New session' }
-    Empty       = @{ Session = 'No sessions yet.'; Repo = 'No pinned repos yet. Pin one with: ccl add <folder>' }
+    Tabs        = 'Recent', 'Session', 'Repo'
+    Heading     = @{ Recent = 'Recent'; Session = 'Resume'; Repo = 'New session' }
+    Empty       = @{ Recent = 'Nothing used yet.'; Session = 'No sessions yet.'; Repo = 'No pinned repos yet. Pin one with: ccl add <folder>' }
     Placeholder = 'type a repo or title'
     Hint        = '←→ switch tab · ↑↓ move · type to search · Enter open · Esc quit'
 }
@@ -492,11 +492,32 @@ function Invoke-Setup {
 }
 
 function Get-RepoItem {
-    foreach ($path in @(Get-PinnedRepo)) {
+    $pinned = @(Get-PinnedRepo)
+    if (-not $pinned) { return }
+
+    # The newest comes first, so the first time found for a folder is its last use.
+    $lastUse = @{}
+    foreach ($folder in Get-ClaudeFolder) {
+        $key = [IO.Path]::TrimEndingDirectorySeparator($folder.Path)
+        if (-not $lastUse.ContainsKey($key)) { $lastUse[$key] = $folder.Time }
+    }
+
+    $items = foreach ($path in $pinned) {
         [pscustomobject]@{
-            Kind = 'Repo'; Id = $null; Path = $path; Repo = Get-RepoLabel $path; Title = $path; Time = $null
+            Kind = 'Repo'; Id = $null; Path = $path; Repo = Get-RepoLabel $path; Title = $path
+            Time = $lastUse[[IO.Path]::TrimEndingDirectorySeparator($path)]
         }
     }
+    # Stable, so repos that were never used stay in the order of the pins, at the end.
+    $items | Sort-Object Time -Descending -Stable
+}
+
+function Select-TabItem([object[]] $Item, [string] $Tab) {
+    if (-not $Tab) { return $Item }
+    if ($Tab -ne 'Recent') { return $Item | Where-Object Kind -eq $Tab }
+
+    # A repo has the same time as its last session. The session goes first, so Enter resumes it.
+    $Item | Where-Object Time | Sort-Object Time, { $_.Kind -eq 'Session' } -Descending -Stable
 }
 
 function Select-Item([object[]] $Item, [string] $Filter) {
@@ -552,7 +573,8 @@ function Format-Screen([object[]] $Item, [int] $Selected, [string] $Filter, [int
         $age = $current.Time ? (Format-Age $current.Time) : ''
         $label = (Limit-Text $current.Repo $labelWidth).PadRight($labelWidth)
         if ($boxWidth) { $label = ($current.Checked ? '[x] ' : '[ ] ') + $label }
-        $title = Limit-Text $current.Title ($Width - $boxWidth - $labelWidth - 10)
+        $title = $Tab -eq 'Recent' -and $current.Kind -eq 'Repo' ? "New session in $($current.Title)" : $current.Title
+        $title = Limit-Text $title ($Width - $boxWidth - $labelWidth - 10)
         if ($i -eq $Selected) {
             $selectedRow = $rows.Count
             $rows.Add("$blue$bold❯ $($age.PadLeft(4))  $label  $title$reset")
@@ -607,8 +629,8 @@ function Read-Choice([object[]] $Item, [scriptblock] $ReadKey, [scriptblock] $Dr
     $filter = ''
     $selected = 0
     # Starts on the first tab that has something to open.
-    $tab = @($Tabs | Where-Object { $_ -in $Item.Kind }) + @($Tabs) | Select-Object -First 1
-    $visible = @($Item | Where-Object { -not $tab -or $_.Kind -eq $tab })
+    $tab = @($Tabs | Where-Object { Select-TabItem $Item $_ }) + @($Tabs) | Select-Object -First 1
+    $visible = @(Select-TabItem $Item $tab)
 
     while ($true) {
         & $Draw $visible $selected $filter $tab
@@ -644,7 +666,7 @@ function Read-Choice([object[]] $Item, [scriptblock] $ReadKey, [scriptblock] $Dr
             continue
         }
 
-        $visible = @(Select-Item @($Item | Where-Object { -not $tab -or $_.Kind -eq $tab }) $filter)
+        $visible = @(Select-Item @(Select-TabItem $Item $tab) $filter)
         $selected = 0
     }
 }
@@ -700,7 +722,7 @@ Pick a pinned repo or a previous session, then start Claude Code there.
 
 In the launcher:
   type                   Search repo names and session titles
-  Left, Right            Switch between Resume and New session
+  Left, Right            Switch between Recent, Resume and New session
   Up, Down               Move
   Enter                  Open
   Esc                    Clear the search, then quit

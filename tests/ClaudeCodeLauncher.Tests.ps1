@@ -68,7 +68,20 @@ try {
 
     Assert-Equal 'help' $true ((ccl help) -match 'ccl add')
 
+    $project = Join-Path $root 'home/projects/p'
+    $getRepos = { Get-RepoItem | ForEach-Object { "$($_.Repo) $([bool] $_.Time)" } }
+    Assert-Equal 'unused repos go last' 'Alpha True', 'Beta False' (& $module $getRepos)
+    New-Item -ItemType Directory (Join-Path $root 'home/projects/worktree') | Out-Null
+    New-Transcript 'moved' 7 @{ type = 'user'; cwd = "$repoB/.claude/worktrees/x"; entrypoint = 'cli' }
+    Move-Item (Join-Path $project 'moved.jsonl') (Join-Path $root 'home/projects/worktree')
+    Assert-Equal 'a worktree counts as use of its repo' 'Alpha True', 'Beta True' (& $module $getRepos)
+    (Get-Item (Join-Path $root 'home/projects/worktree/moved.jsonl')).LastWriteTime = Get-Date
+    Assert-Equal 'repos sorted by last use' 'Beta True', 'Alpha True' (& $module $getRepos)
+    Remove-Item (Join-Path $root 'home/projects/worktree') -Recurse
+
+    # Alpha gets the time of its last session with a prompt, Beta was never used.
     $items = @(& $module { Get-RepoItem }) + @($sessions)
+    $items[0].Time = $sessions[0].Time
     Assert-Equal 'enter opens the first' $repoA (Invoke-Picker $items (New-Key Enter)).Path
     Assert-Equal 'tab goes to the next section' 'ai' (Invoke-Picker $items (New-Key Tab), (New-Key Enter)).Id
     Assert-Equal 'down, down, up' $repoB (Invoke-Picker $items (New-Key DownArrow), (New-Key DownArrow), (New-Key UpArrow), (New-Key Enter)).Path
@@ -78,7 +91,16 @@ try {
     Assert-Equal 'escape clears, then quits' 0 @(Invoke-Picker $items (New-Key A 'a'), (New-Key Escape), (New-Key Escape)).Count
     Assert-Equal 'ctrl+c quits' 0 @(Invoke-Picker $items (New-Key C 3 -Control)).Count
 
-    $tabs = & $module { $script:LauncherView.Tabs }
+    $all = & $module { $script:LauncherView.Tabs }
+    $recent = @(& $module { param($i) Select-TabItem $i Recent } $items)
+    Assert-Equal 'recent mixes sessions and used repos by time' "Session $repoA", "Repo $repoA", "Session $repoA" ($recent[0..2] | ForEach-Object { "$($_.Kind) $($_.Path)" })
+    Assert-Equal 'recent leaves out unused repos' 6 $recent.Count
+    Assert-Equal 'starts on the recent tab' 'Repo' (Invoke-Picker $items (New-Key DownArrow), (New-Key Enter) -Tabs $all).Kind
+    Assert-Equal 'resume comes after recent' 'custom' (Invoke-Picker $items (New-Key RightArrow), (New-Key DownArrow), (New-Key Enter) -Tabs $all).Id
+    Assert-Equal 'starts on new with only unused repos' $repoB (Invoke-Picker $items[1] (New-Key Enter) -Tabs $all).Path
+    Assert-Equal 'recent marks a new session' $true ((& $module { param($i) (Format-Screen $i 0 '' 120 20 -Tab Recent) -join "`n" } $recent) -match 'New session in ')
+
+    $tabs = 'Session', 'Repo'
     Assert-Equal 'starts on the resume tab' 'ai' (Invoke-Picker $items (New-Key Enter) -Tabs $tabs).Id
     foreach ($key in 'RightArrow', 'LeftArrow', 'Tab') {
         Assert-Equal "$key switches to new" $repoA (Invoke-Picker $items (New-Key $key), (New-Key Enter) -Tabs $tabs).Path

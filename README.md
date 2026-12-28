@@ -58,9 +58,14 @@ moving the folder, and use `./install.ps1 -Uninstall` to uninstall.
 | `ccl update` | Update to the latest version |
 | `ccl help` | Show the commands and keys |
 
-The launcher has two tabs: **Resume** with your sessions and **New session** with your pinned repositories. Switch between
-them with the left and right arrow keys. Type to search the open tab, move with the up and down arrow keys, open with
-Enter and leave with Esc.
+The launcher has three tabs, each with the last used at the top:
+
+- **Recent**: your sessions and pinned repositories together
+- **Resume**: your sessions
+- **New session**: your pinned repositories; those without a session yet are at the end
+
+Switch between them with the left and right arrow keys. Type to search the open tab, move with the up and down arrow keys,
+open with Enter and leave with Esc.
 
 Your pins are in `~/.claude/launcher-repos.json`.
 
@@ -69,7 +74,7 @@ Your pins are in `~/.claude/launcher-repos.json`.
 - Claude Code deletes transcripts after 30 days by default, and those sessions leave the list too.
 - Automated sessions (`claude -p` and the Agent SDK) are left out.
 - Session titles come from Claude Code's transcript files. Their format is undocumented, so an update to Claude Code can
-  break the session list. The repository list does not depend on it.
+  break the session list. The repository list then still works, but no longer shows the last used first.
 
 ## Test and build
 
