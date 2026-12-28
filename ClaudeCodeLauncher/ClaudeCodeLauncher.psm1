@@ -124,7 +124,7 @@ function Get-InstallKind([string] $Folder = $PSScriptRoot) {
 
 function Get-UpdateHint([string] $Kind) {
     switch ($Kind) {
-        'Gallery' { 'Run: ccl -Update' }
+        'Gallery' { 'Run: ccl update' }
         'Git' { "Run: git -C `"$(Split-Path $PSScriptRoot)`" pull" }
         'Zip' { "Get it from $script:Project" }
     }
@@ -169,7 +169,7 @@ function Get-UpdateNotice([Threading.Tasks.Task] $Check) {
 
 function Update-Launcher([string] $Kind = (Get-InstallKind)) {
     if ($Kind -ne 'Gallery') {
-        throw "ccl -Update only works when ccl was installed from the PowerShell Gallery. $(Get-UpdateHint $Kind)"
+        throw "ccl update only works when ccl was installed from the PowerShell Gallery. $(Get-UpdateHint $Kind)"
     }
 
     try { $latest = Find-LatestVersion (Invoke-WebRequest $script:Feed -TimeoutSec 15).Content }
@@ -473,7 +473,7 @@ function Invoke-Setup {
 
     $items = @(Get-SetupItem -IncludeClaude:($status -eq 'Ready'))
     if (-not $items) {
-        Write-Host 'No recent folders found. Pin one with: ccl -Add <folder>'
+        Write-Host 'No recent folders found. Pin one with: ccl add <folder>'
         return
     }
 
@@ -674,11 +674,11 @@ Pick a pinned repo or a previous session, then start Claude Code there.
 
   ccl                    Open the launcher
   ccl init               Choose pins from recently used folders
-  ccl -Add <folder>      Pin a folder; wildcards work
-  ccl -Remove <folder>   Unpin a folder; wildcards work
-  ccl -Sessions <count>  List more or fewer than 50 recent sessions
-  ccl -Update            Update to the latest version
-  ccl -Help              Show this help
+  ccl add <folder>       Pin a folder; wildcards work
+  ccl remove <folder>    Unpin a folder; wildcards work
+  ccl sessions <count>   Open the launcher with more or fewer than 50 recent sessions
+  ccl update             Update to the latest version
+  ccl help               Show this help
 
 In the launcher:
   type                   Search repo names and session titles
@@ -691,6 +691,22 @@ Pins are saved in $(Get-PinPath)
 "@
 }
 
+function Open-Launcher([int] $Sessions = 50) {
+    # Claude Code asks for a sign-in itself when it starts.
+    $status = Get-ClaudeStatus -SkipSignIn
+    if ($status -ne 'Ready') { throw (Get-ClaudeHelpText $status) }
+
+    $check = Start-UpdateCheck
+    $items = @(Get-RepoItem) + @(Get-ClaudeSession $Sessions)
+    if (-not $items) {
+        Write-Host 'No pinned repos or sessions yet. Choose repos to pin with: ccl init'
+        return
+    }
+
+    $choice = Show-Picker $items ($script:LauncherView + @{ Notice = Get-UpdateNotice $check })
+    if ($choice) { Invoke-Choice $choice }
+}
+
 function Start-ClaudeCodeLauncher {
     <#
     .SYNOPSIS
@@ -700,66 +716,49 @@ function Start-ClaudeCodeLauncher {
     .EXAMPLE
     ccl init
     .EXAMPLE
-    ccl -Add D:\Repos\*
+    ccl add D:\Repos\*
     .EXAMPLE
-    ccl -Remove D:\Repos\MyRepo
+    ccl remove D:\Repos\MyRepo
     #>
-    [CmdletBinding(DefaultParameterSetName = 'Pick', PositionalBinding = $false)]
+    [CmdletBinding()]
     param(
-        # init: choose pins from recently used folders.
-        [Parameter(Mandatory, Position = 0, ParameterSetName = 'Init')]
-        [ValidateSet('init', ErrorMessage = "Unknown command '{0}'. See: ccl -Help")]
+        # init, add, remove, sessions, update or help. Opens the launcher when left out.
+        [Parameter(Position = 0)]
         [string] $Command,
 
-        # The name of init up to version 0.1.1.
-        [Parameter(Mandatory, ParameterSetName = 'Setup', DontShow)]
-        [switch] $Setup,
-
-        # Folders to pin; wildcards allowed.
-        [Parameter(Mandatory, ParameterSetName = 'Add')]
-        [string[]] $Add,
-
-        # Folders to unpin; wildcards allowed.
-        [Parameter(Mandatory, ParameterSetName = 'Remove')]
-        [string[]] $Remove,
-
-        # How many recent sessions to list.
-        [Parameter(ParameterSetName = 'Pick')]
-        [ValidateRange(1, 1000)]
-        [int] $Sessions = 50,
-
-        # Update to the latest version in the PowerShell Gallery.
-        [Parameter(Mandatory, ParameterSetName = 'Update')]
-        [switch] $Update,
-
-        # Show the commands and keys.
-        [Parameter(Mandatory, ParameterSetName = 'Help')]
-        [Alias('h', '-help')]
-        [switch] $Help
+        # The folders for add and remove, or the number for sessions.
+        [Parameter(Position = 1, ValueFromRemainingArguments)]
+        [string[]] $Argument = @()
     )
 
     $ErrorActionPreference = 'Stop'
 
+    # PowerShell does not see a word that starts with a dash, such as --help, as the command.
+    if (-not $Command -and $Argument) { $Command = $Argument[0] }
+
     try {
-        if ($Help) { return Get-HelpText }
-        if ($Update) { return Update-Launcher }
-        if ($Command -or $Setup) { return Invoke-Setup }
-        if ($Add) { Add-PinnedRepo $Add; return Get-PinnedRepo }
-        if ($Remove) { Remove-PinnedRepo $Remove; return Get-PinnedRepo }
-
-        # Claude Code asks for a sign-in itself when it starts.
-        $status = Get-ClaudeStatus -SkipSignIn
-        if ($status -ne 'Ready') { throw (Get-ClaudeHelpText $status) }
-
-        $check = Start-UpdateCheck
-        $items = @(Get-RepoItem) + @(Get-ClaudeSession $Sessions)
-        if (-not $items) {
-            Write-Host 'No pinned repos or sessions yet. Choose repos to pin with: ccl init'
-            return
+        switch ($Command) {
+            '' { Open-Launcher }
+            'init' { Invoke-Setup }
+            'add' {
+                if (-not $Argument) { throw 'Which folder? Use: ccl add <folder>' }
+                Add-PinnedRepo $Argument
+                Get-PinnedRepo
+            }
+            'remove' {
+                if (-not $Argument) { throw 'Which folder? Use: ccl remove <folder>' }
+                Remove-PinnedRepo $Argument
+                Get-PinnedRepo
+            }
+            'sessions' {
+                $count = "$Argument" -as [int]
+                if ($count -lt 1 -or $count -gt 1000) { throw 'How many sessions? Use a number from 1 to 1000: ccl sessions 200' }
+                Open-Launcher $count
+            }
+            'update' { Update-Launcher }
+            { $_ -in 'help', '-h', '-help', '--help' } { Get-HelpText }
+            default { throw "Unknown command '$Command'. See: ccl help" }
         }
-
-        $choice = Show-Picker $items ($script:LauncherView + @{ Notice = Get-UpdateNotice $check })
-        if ($choice) { Invoke-Choice $choice }
     }
     catch {
         # Shows the message without the location in this file.

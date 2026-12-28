@@ -37,5 +37,5 @@ if ($Uninstall) {
 }
 
 & $module { param($folder) Add-ToPath $folder } $bin
-if ($Repos) { & $ccl -Add $Repos } else { & $ccl init }
+if ($Repos) { & $ccl add @Repos } else { & $ccl init }
 Write-Host 'Done. Open a new terminal and run: ccl'

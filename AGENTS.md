@@ -44,11 +44,12 @@ never ask for the API key.
 - A Gallery install contains only the `ClaudeCodeLauncher/` folder, so the module must not depend on files outside it.
 - The update check may never delay the start by more than 1.5 seconds or make it fail.
 - A new file that `ccl` or the installer needs goes in the file list in `build.ps1` too, or it is missing from the zip.
-- A new `ccl` parameter goes in four places: `ccl.ps1`, `Start-ClaudeCodeLauncher`, `Get-HelpText` and the README table.
+- `ccl` takes plain words, not dash parameters: `ccl add`, not `ccl -Add`. A new command goes in three places:
+  `Start-ClaudeCodeLauncher`, `Get-HelpText` and the README table.
 - Only `Start-ClaudeCodeLauncher` and its alias `ccl` are exported. Tests reach the other functions with `& $module { ... }`.
 - `ccl` must never show a stack trace. Throw a message that tells the user what to do; `ccl.ps1` prints it and exits with 1.
 - A `claude` command that is missing or broken is an expected state. Check it with `Get-ClaudeStatus` and explain it with
-  `Get-ClaudeHelpText`. `init`, `-Add`, `-Remove` and `-Help` must keep working without it.
+  `Get-ClaudeHelpText`. `init`, `add`, `remove` and `help` must keep working without it.
 - The transcripts in `~/.claude/projects` have an undocumented format. Skip what you cannot read, never fail on it, and
   open them with `Open-Transcript`, because a running session keeps its file open.
 - Keep key handling (`Read-Choice`) and drawing (`Format-Screen`) free of `[Console]` calls, so they stay testable. Only
