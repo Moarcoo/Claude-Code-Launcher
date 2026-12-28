@@ -1,0 +1,603 @@
+Set-StrictMode -Version Latest
+
+$script:TailBytes = 256KB
+$script:LauncherView = @{
+    Heading     = @{ Repo = 'New session in'; Session = 'Resume' }
+    Placeholder = 'type a repo or title'
+    Hint        = '↑↓ move · Tab next section · type to search · Enter open · Esc quit'
+}
+$script:SetupView = @{
+    Heading     = @{ Pinned = 'Pinned now'; Claude = 'Recent Claude Code folders'; Recent = 'Recently used folders' }
+    Placeholder = 'type a folder name'
+    Hint        = 'Space select · Enter pin selected · Esc skip · ↑↓ move · Tab next section · type to search'
+}
+
+function Get-ClaudeHome {
+    if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' }
+}
+
+function Get-PinPath {
+    Join-Path (Get-ClaudeHome) 'launcher-repos.json'
+}
+
+function Get-PinnedRepo {
+    $path = Get-PinPath
+    if (-not (Test-Path -LiteralPath $path)) { return }
+
+    try {
+        $config = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
+    }
+    catch {
+        throw "Cannot read $path, fix or delete it: $($_.Exception.Message)"
+    }
+
+    if ($config -and $config['repos']) { $config['repos'] }
+}
+
+function Save-PinnedRepo([string[]] $Repo) {
+    $path = Get-PinPath
+    New-Item -ItemType Directory -Force -Path (Split-Path $path) | Out-Null
+    @{ repos = @($Repo) } | ConvertTo-Json | Set-Content -LiteralPath $path
+}
+
+function Add-PinnedRepo([string[]] $Path) {
+    $found = foreach ($item in $Path) {
+        $directories = @(Get-Item -Path $item -ErrorAction SilentlyContinue | Where-Object PSIsContainer)
+        if (-not $directories) { Write-Warning "No folder matches '$item'." }
+        $directories.FullName
+    }
+
+    Save-PinnedRepo (@(Get-PinnedRepo) + @($found) | Where-Object { $_ } | Sort-Object -Unique)
+}
+
+function Remove-PinnedRepo([string[]] $Path) {
+    # Matched as text, so a pin whose folder is gone can still be removed.
+    $patterns = foreach ($item in $Path) {
+        $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($item)
+    }
+    $keep = foreach ($repo in @(Get-PinnedRepo)) {
+        if (-not ($patterns | Where-Object { $repo -like $_ })) { $repo }
+    }
+
+    Save-PinnedRepo @($keep | Where-Object { $_ })
+}
+
+function Get-ClaudeStatus([switch] $SkipSignIn) {
+    if (-not (Get-Command claude -ErrorAction SilentlyContinue)) { return 'Missing' }
+
+    try {
+        $global:LASTEXITCODE = 0
+        claude --version *> $null
+        if ($LASTEXITCODE) { return 'Broken' }
+        if ($SkipSignIn) { return 'Ready' }
+
+        claude auth status *> $null
+        if ($LASTEXITCODE) { 'SignedOut' } else { 'Ready' }
+    }
+    catch {
+        'Broken'
+    }
+}
+
+function Get-ClaudeHelpText([string] $Status) {
+    $install = $IsWindows ? 'irm https://claude.ai/install.ps1 | iex' : 'curl -fsSL https://claude.ai/install.sh | bash'
+    switch ($Status) {
+        'Missing' {
+            @"
+Claude Code is not set up: the claude command was not found.
+
+  1. Install it:  $install
+  2. Open a new terminal, run claude and sign in.
+  3. Run ccl again.
+
+Already installed? Then its folder is missing from your PATH.
+Guide: https://code.claude.com/docs/en/setup
+"@
+        }
+        'Broken' {
+            @"
+Claude Code is not working: 'claude --version' fails.
+
+  1. See what is wrong:  claude doctor
+  2. Or reinstall it:    $install
+  3. Run ccl again.
+
+Guide: https://code.claude.com/docs/en/setup
+"@
+        }
+        'SignedOut' { 'Claude Code is installed, but you are not signed in. Run claude and follow the steps in your browser.' }
+    }
+}
+
+function Open-Transcript([string] $Path) {
+    # A running session holds its transcript open for writing.
+    [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite, Delete')
+}
+
+function Find-Title([string[]] $Line) {
+    $titles = @{}
+    foreach ($text in $Line) {
+        if ($text -notmatch '"(customTitle|aiTitle|lastPrompt)":"') { continue }
+        try { $entry = $text | ConvertFrom-Json -AsHashtable } catch { continue }
+
+        switch ($entry['type']) {
+            'custom-title' { $titles['custom'] = $entry['customTitle'] }
+            'ai-title' { $titles['ai'] = $entry['aiTitle'] }
+            'last-prompt' { $titles['prompt'] = $entry['lastPrompt'] }
+        }
+    }
+
+    foreach ($kind in 'custom', 'ai', 'prompt') {
+        if ($titles[$kind]) { return $titles[$kind] }
+    }
+}
+
+function Read-SessionStart([IO.StreamReader] $Reader) {
+    for ($i = 0; $i -lt 50; $i++) {
+        $line = $Reader.ReadLine()
+        if ($null -eq $line) { return }
+        if ($line -notmatch '"cwd":"') { continue }
+
+        try { $entry = $line | ConvertFrom-Json -AsHashtable } catch { continue }
+        if (-not $entry['cwd']) { continue }
+        if ($entry['entrypoint'] -like 'sdk*') { return }
+        return $entry['cwd']
+    }
+}
+
+# The transcript format is internal to Claude Code and undocumented: anything unexpected skips the
+# session instead of failing the launcher.
+function Read-Session([IO.FileInfo] $File) {
+    $stream = Open-Transcript $File.FullName
+    try {
+        $reader = [IO.StreamReader]::new($stream)
+        $cwd = Read-SessionStart $reader
+        if (-not $cwd) { return }
+
+        $reader.DiscardBufferedData()
+        [void] $stream.Seek([Math]::Max(0, $stream.Length - $script:TailBytes), 'Begin')
+        $title = Find-Title ($reader.ReadToEnd() -split "`n")
+
+        if (-not $title) {
+            $reader.DiscardBufferedData()
+            [void] $stream.Seek(0, 'Begin')
+            $all = $reader.ReadToEnd()
+            # Opened and closed without a prompt: Claude Code has nothing to resume.
+            if ($all -notmatch '"type":"user"') { return }
+            $title = (Find-Title ($all -split "`n")) ?? '(untitled)'
+        }
+    }
+    finally {
+        $stream.Dispose()
+    }
+
+    [pscustomobject]@{
+        Kind  = 'Session'
+        Id    = $File.BaseName
+        Path  = $cwd
+        Repo  = Get-RepoLabel $cwd
+        Title = ConvertTo-PlainText $title
+        Time  = $File.LastWriteTime
+    }
+}
+
+function Get-RepoLabel([string] $Path) {
+    if ($Path -match '^(?<repo>.+?)[\\/]\.claude[\\/]worktrees[\\/]') {
+        return "$(($Matches.repo -split '[\\/]')[-1]) (worktree)"
+    }
+
+    ($Path.TrimEnd('\', '/') -split '[\\/]')[-1]
+}
+
+function ConvertTo-PlainText([string] $Text) {
+    # Control characters in a prompt would otherwise reach the terminal as escape sequences.
+    ($Text -replace '[\p{C}\s]+', ' ').Trim()
+}
+
+function Get-ClaudeSession([int] $First = 50) {
+    $projects = Join-Path (Get-ClaudeHome) 'projects'
+    if (-not (Test-Path -LiteralPath $projects)) { return }
+
+    Get-ChildItem -LiteralPath $projects -Directory |
+        ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -Filter '*.jsonl' -File } |
+        Sort-Object LastWriteTime -Descending |
+        ForEach-Object {
+            try { Read-Session $_ } catch { Write-Verbose "Skipped $($_.TargetObject): $_" }
+        } |
+        Select-Object -First $First
+}
+
+function Get-ClaudeFolder {
+    $projects = Join-Path (Get-ClaudeHome) 'projects'
+    if (-not (Test-Path -LiteralPath $projects)) { return }
+
+    # All sessions in a project folder started in the same directory, so one readable session is enough.
+    $folders = foreach ($project in Get-ChildItem -LiteralPath $projects -Directory) {
+        $files = Get-ChildItem -LiteralPath $project.FullName -Filter '*.jsonl' -File | Sort-Object LastWriteTime -Descending
+        foreach ($file in $files) {
+            $cwd = $null
+            try {
+                $stream = Open-Transcript $file.FullName
+                try { $cwd = Read-SessionStart ([IO.StreamReader]::new($stream)) } finally { $stream.Dispose() }
+            }
+            catch { Write-Verbose "Skipped $($file.FullName): $_" }
+
+            if ($cwd) {
+                [pscustomobject]@{ Path = $cwd -replace '[\\/]\.claude[\\/]worktrees[\\/].*$'; Time = $file.LastWriteTime }
+                break
+            }
+        }
+    }
+
+    $folders | Sort-Object Time -Descending
+}
+
+function Find-GitRoot([string] $Path) {
+    for ($folder = $Path; $folder; $folder = [IO.Path]::GetDirectoryName($folder)) {
+        if (Test-Path -LiteralPath (Join-Path $folder '.git')) { return $folder }
+    }
+}
+
+function Get-RecentShortcut([string] $Folder) {
+    if (-not $IsWindows -or -not (Test-Path -LiteralPath $Folder)) { return }
+
+    $shell = New-Object -ComObject WScript.Shell
+    foreach ($link in Get-ChildItem -LiteralPath $Folder -Filter '*.lnk' -File | Sort-Object LastWriteTime -Descending) {
+        try { $target = $shell.CreateShortcut($link.FullName).TargetPath } catch { continue }
+        if ($target) { [pscustomobject]@{ Path = $target; Time = $link.LastWriteTime } }
+    }
+}
+
+function Get-HistoryFolder([string] $File) {
+    if (-not (Test-Path -LiteralPath $File)) { return }
+
+    $lines = @(Get-Content -LiteralPath $File -Tail 5000)
+    [array]::Reverse($lines)
+    foreach ($line in $lines) {
+        if ($line -notmatch '^\s*(?:cd|chdir|sl|pushd|Set-Location|Push-Location)\s+(?:-(?:Literal)?Path\s+)?(["'']?)(?<path>[^"'';|&]+)\1\s*$') { continue }
+
+        $path = $Matches.path.Trim() -replace '^~(?=$|[\\/])', $HOME.Replace('$', '$$')
+        # A relative path says nothing without the folder it was typed in.
+        if ([IO.Path]::IsPathFullyQualified($path)) { [pscustomobject]@{ Path = $path; Time = $null } }
+    }
+}
+
+function Get-RecentFolder {
+    $history = $IsWindows ? (Join-Path $env:APPDATA 'Microsoft/Windows/PowerShell') : (Join-Path $HOME '.local/share/powershell')
+    $sources = @(
+        if ($IsWindows) { Get-RecentShortcut (Join-Path $env:APPDATA 'Microsoft/Windows/Recent') }
+        Get-HistoryFolder (Join-Path $history 'PSReadLine/ConsoleHost_history.txt')
+    )
+
+    foreach ($source in $sources) {
+        # An unreachable network share can block for many seconds.
+        if ($source.Path -match '^[\\/]{2}' -or -not (Test-Path -LiteralPath $source.Path)) { continue }
+
+        $folder = Find-GitRoot $source.Path
+        if (-not $folder -and (Test-Path -LiteralPath $source.Path -PathType Container)) { $folder = $source.Path }
+        if ($folder) { [pscustomobject]@{ Path = $folder; Time = $source.Time } }
+    }
+}
+
+function Get-SetupItem([switch] $IncludeClaude, [int] $First = 20) {
+    $pinned = @(Get-PinnedRepo | Where-Object { $_ })
+    $sources = [ordered]@{
+        Pinned = @($pinned | ForEach-Object { [pscustomobject]@{ Path = $_; Time = $null } })
+        Claude = @(if ($IncludeClaude) { Get-ClaudeFolder })
+        Recent = @(Get-RecentFolder)
+    }
+
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    [void] $seen.Add($HOME)
+    $system = @(if ($IsWindows) { "$env:APPDATA\", "$env:windir\" })
+    foreach ($kind in $sources.Keys) {
+        $count = 0
+        foreach ($source in $sources[$kind]) {
+            $path = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($source.Path))
+            if ($kind -ne 'Pinned') {
+                if ($count -ge $First) { break }
+                if ($path -eq [IO.Path]::GetPathRoot($path) -or -not (Test-Path -LiteralPath $path)) { continue }
+                if ($system | Where-Object { $path.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }) { continue }
+            }
+            if (-not $seen.Add($path)) { continue }
+
+            $count++
+            [pscustomobject]@{
+                Kind    = $kind
+                Path    = $path
+                Repo    = Get-RepoLabel $path
+                Title   = $path
+                Time    = $source.Time
+                Checked = $kind -eq 'Pinned' -or ($kind -eq 'Claude' -and -not $pinned)
+            }
+        }
+    }
+}
+
+function Invoke-Setup {
+    $status = Get-ClaudeStatus
+    if ($status -ne 'Ready') { Write-Host "$(Get-ClaudeHelpText $status)`n" -ForegroundColor Yellow }
+
+    if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
+        Write-Host 'Choosing folders needs an interactive terminal. Run this in one: ccl -Setup'
+        return
+    }
+
+    $items = @(Get-SetupItem -IncludeClaude:($status -eq 'Ready'))
+    if (-not $items) {
+        Write-Host 'No recent folders found. Pin one with: ccl -Add <folder>'
+        return
+    }
+
+    if ($status -ne 'Ready') { [void] (Read-Host 'Press Enter to choose folders to pin') }
+
+    if (-not (Show-Picker $items $script:SetupView -Multiple)) {
+        Write-Host 'Skipped choosing folders, your pins are unchanged. Choose them later with: ccl -Setup'
+        return
+    }
+
+    $chosen = @($items | Where-Object Checked)
+    Save-PinnedRepo @($chosen.Path | Sort-Object -Unique)
+    Write-Host "Pinned folders: $($chosen.Count). Change them with: ccl -Setup"
+}
+
+function Get-RepoItem {
+    foreach ($path in @(Get-PinnedRepo)) {
+        [pscustomobject]@{
+            Kind = 'Repo'; Id = $null; Path = $path; Repo = Get-RepoLabel $path; Title = $path; Time = $null
+        }
+    }
+}
+
+function Select-Item([object[]] $Item, [string] $Filter) {
+    $words = @($Filter -split '\s+' | Where-Object { $_ })
+    foreach ($candidate in $Item) {
+        $text = "$($candidate.Repo) $($candidate.Title)"
+        $misses = @($words | Where-Object { $text.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -lt 0 })
+        if (-not $misses) { $candidate }
+    }
+}
+
+function Format-Age([datetime] $Time) {
+    $age = (Get-Date) - $Time
+    if ($age.TotalMinutes -lt 1) { 'now' }
+    elseif ($age.TotalHours -lt 1) { "$([int][Math]::Floor($age.TotalMinutes))m" }
+    elseif ($age.TotalDays -lt 1) { "$([int][Math]::Floor($age.TotalHours))h" }
+    else { "$([int][Math]::Floor($age.TotalDays))d" }
+}
+
+function Limit-Text([string] $Text, [int] $Width) {
+    if ($Width -lt 1) { '' }
+    elseif ($Text.Length -le $Width) { $Text }
+    else { $Text.Substring(0, $Width - 1) + '…' }
+}
+
+function Format-Screen([object[]] $Item, [int] $Selected, [string] $Filter, [int] $Width, [int] $Height, [hashtable] $View = $script:LauncherView) {
+    $esc = [char] 27
+    $dim, $blue, $bold, $reset = "$esc[2m", "$esc[38;2;95;175;255m", "$esc[1m", "$esc[0m"
+    $Width = [Math]::Max($Width - 1, 1)
+
+    $labelWidth = [Math]::Min(42, [int]($Width / 3))
+    $boxWidth = 0
+    if ($Item) {
+        if ($Item[0].PSObject.Properties['Checked']) { $boxWidth = 4 }
+        $labelWidth = [Math]::Max([Math]::Min($labelWidth, $Width - 10 - $boxWidth), 1)
+        $longest = ($Item | ForEach-Object { $_.Repo.Length } | Measure-Object -Maximum).Maximum
+        $labelWidth = [Math]::Min($labelWidth, $longest)
+    }
+
+    $rows = [Collections.Generic.List[string]]::new()
+    $selectedRow = 0
+    $section = $null
+    for ($i = 0; $i -lt $Item.Count; $i++) {
+        $current = $Item[$i]
+        if ($current.Kind -ne $section) {
+            if ($section) { $rows.Add('') }
+            $section = $current.Kind
+            $rows.Add("$dim$(Limit-Text $View.Heading[$section] $Width)$reset")
+        }
+
+        $age = $current.Time ? (Format-Age $current.Time) : ''
+        $label = (Limit-Text $current.Repo $labelWidth).PadRight($labelWidth)
+        if ($boxWidth) { $label = ($current.Checked ? '[x] ' : '[ ] ') + $label }
+        $title = Limit-Text $current.Title ($Width - $boxWidth - $labelWidth - 10)
+        if ($i -eq $Selected) {
+            $selectedRow = $rows.Count
+            $rows.Add("$blue$bold❯ $($age.PadLeft(4))  $label  $title$reset")
+        }
+        else {
+            $rows.Add("  $dim$($age.PadLeft(4))$reset  $label  $dim$title$reset")
+        }
+    }
+    if (-not $Item) { $rows.Add("${dim}Nothing matches.$reset") }
+
+    $body = [Math]::Max($Height - 4, 1)
+    $top = [Math]::Max(0, [Math]::Min($selectedRow - [int][Math]::Floor($body / 2), $rows.Count - $body))
+
+    $search = $Filter ? (Limit-Text $Filter ($Width - 8)) : ($dim + (Limit-Text $View.Placeholder ($Width - 8)))
+    "${bold}Search:$reset $search$reset"
+    ''
+    $rows | Select-Object -Skip $top -First $body
+    ''
+    $dim + (Limit-Text $View.Hint $Width) + $reset
+}
+
+function Step-Selection([object[]] $Item, [int] $Selected, [ConsoleKey] $Key, [int] $Page) {
+    $last = [Math]::Max($Item.Count - 1, 0)
+    switch ($Key) {
+        'UpArrow' { return $Selected -le 0 ? $last : $Selected - 1 }
+        'DownArrow' { return $Selected -ge $last ? 0 : $Selected + 1 }
+        'PageUp' { return [Math]::Max($Selected - $Page, 0) }
+        'PageDown' { return [Math]::Min($Selected + $Page, $last) }
+        'Home' { return 0 }
+        'End' { return $last }
+        'Tab' {
+            for ($i = 0; $i -lt $Item.Count; $i++) {
+                if ($Item[$i].Kind -ne $Item[$Selected].Kind) { return $i }
+            }
+        }
+    }
+
+    $Selected
+}
+
+function Read-Choice([object[]] $Item, [scriptblock] $ReadKey, [scriptblock] $Draw, [switch] $Multiple) {
+    $filter = ''
+    $selected = 0
+    $visible = @($Item)
+
+    while ($true) {
+        & $Draw $visible $selected $filter
+        $key = & $ReadKey
+
+        if ($key.Key -eq 'Escape') {
+            if (-not $filter) { return }
+            $filter = ''
+        }
+        elseif ($key.Key -eq 'C' -and $key.Modifiers -eq 'Control') { return }
+        elseif ($Multiple -and $key.Key -eq 'Spacebar') {
+            if ($visible) { $visible[$selected].Checked = -not $visible[$selected].Checked }
+            continue
+        }
+        elseif ($key.Key -eq 'Enter') {
+            if ($Multiple) { return $true }
+            if ($visible) { return $visible[$selected] }
+            continue
+        }
+        elseif ($key.Key -eq 'Backspace') {
+            if (-not $filter) { continue }
+            $filter = $filter.Substring(0, $filter.Length - 1)
+        }
+        elseif ($key.KeyChar -and -not [char]::IsControl($key.KeyChar)) {
+            $filter += $key.KeyChar
+        }
+        else {
+            $selected = Step-Selection $visible $selected $key.Key 10
+            continue
+        }
+
+        $visible = @(Select-Item $Item $filter)
+        $selected = 0
+    }
+}
+
+function Show-Picker([object[]] $Item, [hashtable] $View = $script:LauncherView, [switch] $Multiple) {
+    $esc = [char] 27
+    $draw = {
+        param($visible, $selected, $filter)
+        $lines = Format-Screen $visible $selected $filter ([Console]::WindowWidth) ([Console]::WindowHeight) $View
+        [Console]::Write("$esc[H" + (($lines | ForEach-Object { "$_$esc[K" }) -join "`r`n") + "$esc[J")
+    }
+
+    $encoding = [Console]::OutputEncoding
+    $ctrlC = [Console]::TreatControlCAsInput
+    try {
+        [Console]::OutputEncoding = [Text.Encoding]::UTF8
+        [Console]::TreatControlCAsInput = $true
+        [Console]::Write("$esc[?1049h$esc[?25l")
+        Read-Choice $Item { [Console]::ReadKey($true) } $draw -Multiple:$Multiple
+    }
+    finally {
+        [Console]::Write("$esc[?25h$esc[?1049l")
+        [Console]::TreatControlCAsInput = $ctrlC
+        [Console]::OutputEncoding = $encoding
+    }
+}
+
+function Invoke-Choice([object] $Choice) {
+    if (-not (Test-Path -LiteralPath $Choice.Path)) {
+        throw "Folder no longer exists: $($Choice.Path)"
+    }
+
+    Push-Location -LiteralPath $Choice.Path
+    try {
+        if ($Choice.Kind -eq 'Session') { claude --resume $Choice.Id } else { claude }
+    }
+    finally {
+        Pop-Location
+    }
+}
+
+function Get-HelpText {
+    @"
+Pick a pinned repo or a previous session, then start Claude Code there.
+
+  ccl                    Open the launcher
+  ccl -Setup             Choose pins from recently used folders
+  ccl -Add <folder>      Pin a folder; wildcards work
+  ccl -Remove <folder>   Unpin a folder; wildcards work
+  ccl -Sessions <count>  List more or fewer than 50 recent sessions
+  ccl -Help              Show this help
+
+In the launcher:
+  type                   Search repo names and session titles
+  Up, Down               Move
+  Tab                    Jump between repos and sessions
+  Enter                  Open
+  Esc                    Clear the search, then quit
+
+Pins are saved in $(Get-PinPath)
+"@
+}
+
+function Start-ClaudeLauncher {
+    <#
+    .SYNOPSIS
+    Pick a pinned repository or a previous session, then start Claude Code there.
+    .EXAMPLE
+    ccl
+    .EXAMPLE
+    ccl -Setup
+    .EXAMPLE
+    ccl -Add D:\Repos\*
+    .EXAMPLE
+    ccl -Remove D:\Repos\MyRepo
+    #>
+    [CmdletBinding(DefaultParameterSetName = 'Pick', PositionalBinding = $false)]
+    param(
+        # Choose pins from recently used folders.
+        [Parameter(Mandatory, ParameterSetName = 'Setup')]
+        [switch] $Setup,
+
+        # Folders to pin; wildcards allowed.
+        [Parameter(Mandatory, ParameterSetName = 'Add')]
+        [string[]] $Add,
+
+        # Folders to unpin; wildcards allowed.
+        [Parameter(Mandatory, ParameterSetName = 'Remove')]
+        [string[]] $Remove,
+
+        # How many recent sessions to list.
+        [Parameter(ParameterSetName = 'Pick')]
+        [ValidateRange(1, 1000)]
+        [int] $Sessions = 50,
+
+        # Show the commands and keys.
+        [Parameter(Mandatory, ParameterSetName = 'Help')]
+        [Alias('h', '-help')]
+        [switch] $Help
+    )
+
+    $ErrorActionPreference = 'Stop'
+
+    if ($Help) { return Get-HelpText }
+    if ($Setup) { return Invoke-Setup }
+    if ($Add) { Add-PinnedRepo $Add; return Get-PinnedRepo }
+    if ($Remove) { Remove-PinnedRepo $Remove; return Get-PinnedRepo }
+
+    # Claude Code asks for a sign-in itself when it starts.
+    $status = Get-ClaudeStatus -SkipSignIn
+    if ($status -ne 'Ready') { throw (Get-ClaudeHelpText $status) }
+
+    $items = @(Get-RepoItem) + @(Get-ClaudeSession $Sessions)
+    if (-not $items) {
+        Write-Host 'No pinned repos or sessions yet. Choose repos to pin with: ccl -Setup'
+        return
+    }
+
+    $choice = Show-Picker $items
+    if ($choice) { Invoke-Choice $choice }
+}
+
+Set-Alias -Name ccl -Value Start-ClaudeLauncher
+Export-ModuleMember -Function Start-ClaudeLauncher -Alias ccl
