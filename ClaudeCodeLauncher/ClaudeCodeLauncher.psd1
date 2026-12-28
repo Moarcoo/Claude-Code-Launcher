@@ -1,6 +1,6 @@
 @{
     RootModule        = 'ClaudeCodeLauncher.psm1'
-    ModuleVersion     = '0.3.0'
+    ModuleVersion     = '0.4.0'
     GUID              = '6f0c1c1e-5f0b-4d53-9a3e-2b7a5d0f8c41'
     Author            = 'Mobe'
     Description       = 'Pick a folder or a previous session before starting Claude Code.'
