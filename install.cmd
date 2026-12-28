@@ -7,7 +7,7 @@ where pwsh >nul 2>nul && goto run
 set "PWSH=%ProgramFiles%\PowerShell\7\pwsh.exe"
 if exist "%PWSH%" goto run
 
-echo The Claude launcher needs PowerShell 7, which is not installed.
+echo Claude Code Launcher needs PowerShell 7, which is not installed.
 choice /c YN /m "Install it now with winget"
 if errorlevel 2 goto manual
 winget install --id Microsoft.PowerShell --exact --source winget

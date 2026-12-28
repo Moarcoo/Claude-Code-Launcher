@@ -9,4 +9,10 @@
     CmdletsToExport   = @()
     VariablesToExport = @()
     AliasesToExport   = @('ccl')
+    PrivateData       = @{
+        PSData = @{
+            Tags       = @('Claude', 'ClaudeCode', 'launcher', 'sessions')
+            ProjectUri = 'https://github.com/Moarcoo/Claude-Code-Launcher'
+        }
+    }
 }

@@ -1,6 +1,8 @@
 Set-StrictMode -Version Latest
 
 $script:TailBytes = 256KB
+$script:Project = 'https://github.com/Moarcoo/Claude-Code-Launcher'
+$script:Feed = "https://www.powershellgallery.com/api/v2/FindPackagesById()?id='ClaudeLauncher'&`$filter=IsLatestVersion"
 $script:LauncherView = @{
     Heading     = @{ Repo = 'New session in'; Session = 'Resume' }
     Placeholder = 'type a repo or title'
@@ -80,7 +82,7 @@ function Get-ClaudeStatus([switch] $SkipSignIn) {
 }
 
 function Get-ClaudeHelpText([string] $Status) {
-    $install = $IsWindows ? 'irm https://claude.ai/install.ps1 | iex' : 'curl -fsSL https://claude.ai/install.sh | bash'
+    $install = $IsWindows ? 'winget install Anthropic.ClaudeCode' : 'follow the guide below'
     switch ($Status) {
         'Missing' {
             @"
@@ -107,6 +109,147 @@ Guide: https://code.claude.com/docs/en/setup
         }
         'SignedOut' { 'Claude Code is installed, but you are not signed in. Run claude and follow the steps in your browser.' }
     }
+}
+
+function Get-CurrentVersion {
+    [version] (Import-PowerShellDataFile (Join-Path $PSScriptRoot 'ClaudeLauncher.psd1')).ModuleVersion
+}
+
+function Get-InstallKind([string] $Folder = $PSScriptRoot) {
+    if (Test-Path -LiteralPath (Join-Path $Folder 'PSGetModuleInfo.xml')) { 'Gallery' }
+    elseif (Test-Path -LiteralPath (Join-Path $Folder '..' '.git')) { 'Git' }
+    else { 'Zip' }
+}
+
+function Get-UpdateHint([string] $Kind) {
+    switch ($Kind) {
+        'Gallery' { 'Run: ccl -Update' }
+        'Git' { "Run: git -C `"$(Split-Path $PSScriptRoot)`" pull" }
+        'Zip' { "Get it from $script:Project" }
+    }
+}
+
+function Find-LatestVersion([string] $Feed) {
+    # The Gallery also returns packages with a similar name.
+    if ($Feed -match "Packages\(Id='ClaudeLauncher',Version='(?<version>\d+(\.\d+)+)'\)") { [version] $Matches.version }
+}
+
+function Get-VersionCachePath {
+    Join-Path (Get-ClaudeHome) 'launcher-latest-version.txt'
+}
+
+function Start-UpdateCheck {
+    $cache = Get-Item -LiteralPath (Get-VersionCachePath) -ErrorAction SilentlyContinue
+    if ($cache -and $cache.LastWriteTime -gt (Get-Date).AddDays(-1)) { return }
+
+    $client = [Net.Http.HttpClient]::new()
+    $client.Timeout = [timespan]::FromSeconds(10)
+    $client.GetStringAsync($script:Feed)
+}
+
+function Get-UpdateNotice([Threading.Tasks.Task] $Check) {
+    try {
+        $path = Get-VersionCachePath
+        $latest = (Get-Content -LiteralPath $path -ErrorAction SilentlyContinue) -as [version]
+        if ($Check) {
+            try { if ($Check.Wait(1500)) { $latest = (Find-LatestVersion $Check.Result) ?? $latest } }
+            catch { Write-Verbose "Update check failed: $_" }
+            # Also saved after a failure, so that being offline does not slow down every start.
+            New-Item -ItemType Directory -Force -Path (Split-Path $path) | Out-Null
+            Set-Content -LiteralPath $path -Value "$latest"
+        }
+
+        $current = Get-CurrentVersion
+        if ($latest -gt $current) { "Update available: $current → $latest. $(Get-UpdateHint (Get-InstallKind))" }
+    }
+    catch {
+        Write-Verbose "Update check failed: $_"
+    }
+}
+
+function Update-Launcher([string] $Kind = (Get-InstallKind)) {
+    if ($Kind -ne 'Gallery') {
+        throw "ccl -Update only works when ccl was installed from the PowerShell Gallery. $(Get-UpdateHint $Kind)"
+    }
+
+    try { $latest = Find-LatestVersion (Invoke-WebRequest $script:Feed -TimeoutSec 15).Content }
+    catch { throw "Could not check for a new version: $($_.Exception.Message)" }
+    if (-not $latest) { throw 'Could not find ccl in the PowerShell Gallery.' }
+
+    $current = Get-CurrentVersion
+    if ($latest -le $current) {
+        Write-Host "ccl $current is up to date."
+        return
+    }
+
+    if (Get-Command Update-PSResource -ErrorAction SilentlyContinue) {
+        Update-PSResource ClaudeLauncher -Repository PSGallery -TrustRepository
+    }
+    else {
+        Update-Module ClaudeLauncher -Force
+    }
+
+    $installed = (Get-Module ClaudeLauncher -ListAvailable | Measure-Object Version -Maximum).Maximum
+    if ($installed -lt $latest) { throw "Updating to $latest failed, you still have $installed." }
+    Write-Host "Updated ccl from $current to $latest."
+}
+
+function Edit-PathList([string] $List, [string] $Folder, [switch] $Remove) {
+    $entries = @($List -split ';' | Where-Object { $_ })
+    $others = @($entries | Where-Object { $_.TrimEnd('\') -ne $Folder })
+    if ($Remove) { return $others -join ';' }
+    if ($others.Count -lt $entries.Count) { return $List }
+    ($entries + $Folder) -join ';'
+}
+
+function Edit-UserPath([string] $Folder, [switch] $Remove) {
+    # [Environment]::SetEnvironmentVariable would replace variables such as %USERPROFILE% in PATH by their value.
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+    try {
+        $current = $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+        $new = Edit-PathList $current $Folder -Remove:$Remove
+        if ($new -ceq $current) { return }
+        $key.SetValue('Path', $new, 'ExpandString')
+    }
+    finally {
+        $key.Dispose()
+    }
+
+    # Writing any variable through .NET tells running programs, such as Explorer, to reload the environment.
+    [Environment]::SetEnvironmentVariable('CLAUDE_LAUNCHER_REFRESH', '1', 'User')
+    [Environment]::SetEnvironmentVariable('CLAUDE_LAUNCHER_REFRESH', $null, 'User')
+    $env:Path = Edit-PathList $env:Path $Folder -Remove:$Remove
+}
+
+function Add-ToPath([string] $Folder) {
+    if ($IsWindows) {
+        Edit-UserPath $Folder
+        Write-Host "The ccl command is on your user PATH: $Folder"
+    }
+    else {
+        chmod +x (Join-Path $Folder 'ccl')
+        Write-Host "Add this line to your shell profile: export PATH=`"`$PATH:$Folder`""
+    }
+}
+
+# A Gallery module lives in a folder per version, so cmd and Git Bash need a fixed place to start it from.
+function New-Shim([string] $Folder) {
+    $bin = (New-Item -ItemType Directory -Force -Path (Join-Path $Folder 'bin')).FullName
+    Set-Content -LiteralPath (Join-Path $Folder 'ccl.ps1') -Value @'
+$ErrorActionPreference = 'Stop'
+try {
+    Import-Module ClaudeLauncher
+    Start-ClaudeLauncher @args
+}
+catch {
+    Write-Host $_.Exception.Message -ForegroundColor Yellow
+    exit 1
+}
+'@
+    Set-Content -LiteralPath (Join-Path $bin 'ccl.cmd') -Value '@pwsh -NoLogo -NoProfile -File "%~dp0..\ccl.ps1" %*'
+    Set-Content -LiteralPath (Join-Path $bin 'ccl') -NoNewline -Value (
+        "#!/bin/sh`nexec pwsh -NoLogo -NoProfile -File `"`$(dirname `"`$0`")/../ccl.ps1`" `"`$@`"`n")
+    $bin
 }
 
 function Open-Transcript([string] $Path) {
@@ -315,6 +458,11 @@ function Get-SetupItem([switch] $IncludeClaude, [int] $First = 20) {
 }
 
 function Invoke-Setup {
+    if ((Get-InstallKind) -eq 'Gallery') {
+        $folder = $IsWindows ? "$env:LOCALAPPDATA\Programs\ClaudeLauncher" : (Join-Path $HOME '.local/share/claude-launcher')
+        Add-ToPath (New-Shim $folder)
+    }
+
     $status = Get-ClaudeStatus
     if ($status -ne 'Ready') { Write-Host "$(Get-ClaudeHelpText $status)`n" -ForegroundColor Yellow }
 
@@ -374,8 +522,9 @@ function Limit-Text([string] $Text, [int] $Width) {
 
 function Format-Screen([object[]] $Item, [int] $Selected, [string] $Filter, [int] $Width, [int] $Height, [hashtable] $View = $script:LauncherView) {
     $esc = [char] 27
-    $dim, $blue, $bold, $reset = "$esc[2m", "$esc[38;2;95;175;255m", "$esc[1m", "$esc[0m"
+    $dim, $blue, $yellow, $bold, $reset = "$esc[2m", "$esc[38;2;95;175;255m", "$esc[33m", "$esc[1m", "$esc[0m"
     $Width = [Math]::Max($Width - 1, 1)
+    $notice = $Height -gt 5 ? $View['Notice'] : $null
 
     $labelWidth = [Math]::Min(42, [int]($Width / 3))
     $boxWidth = 0
@@ -411,10 +560,11 @@ function Format-Screen([object[]] $Item, [int] $Selected, [string] $Filter, [int
     }
     if (-not $Item) { $rows.Add("${dim}Nothing matches.$reset") }
 
-    $body = [Math]::Max($Height - 4, 1)
+    $body = [Math]::Max($Height - 4 - ($notice ? 1 : 0), 1)
     $top = [Math]::Max(0, [Math]::Min($selectedRow - [int][Math]::Floor($body / 2), $rows.Count - $body))
 
     $search = $Filter ? (Limit-Text $Filter ($Width - 8)) : ($dim + (Limit-Text $View.Placeholder ($Width - 8)))
+    if ($notice) { $yellow + (Limit-Text $notice $Width) + $reset }
     "${bold}Search:$reset $search$reset"
     ''
     $rows | Select-Object -Skip $top -First $body
@@ -527,6 +677,7 @@ Pick a pinned repo or a previous session, then start Claude Code there.
   ccl -Add <folder>      Pin a folder; wildcards work
   ccl -Remove <folder>   Unpin a folder; wildcards work
   ccl -Sessions <count>  List more or fewer than 50 recent sessions
+  ccl -Update            Update to the latest version
   ccl -Help              Show this help
 
 In the launcher:
@@ -572,6 +723,10 @@ function Start-ClaudeLauncher {
         [ValidateRange(1, 1000)]
         [int] $Sessions = 50,
 
+        # Update to the latest version in the PowerShell Gallery.
+        [Parameter(Mandatory, ParameterSetName = 'Update')]
+        [switch] $Update,
+
         # Show the commands and keys.
         [Parameter(Mandatory, ParameterSetName = 'Help')]
         [Alias('h', '-help')]
@@ -580,23 +735,31 @@ function Start-ClaudeLauncher {
 
     $ErrorActionPreference = 'Stop'
 
-    if ($Help) { return Get-HelpText }
-    if ($Setup) { return Invoke-Setup }
-    if ($Add) { Add-PinnedRepo $Add; return Get-PinnedRepo }
-    if ($Remove) { Remove-PinnedRepo $Remove; return Get-PinnedRepo }
+    try {
+        if ($Help) { return Get-HelpText }
+        if ($Update) { return Update-Launcher }
+        if ($Setup) { return Invoke-Setup }
+        if ($Add) { Add-PinnedRepo $Add; return Get-PinnedRepo }
+        if ($Remove) { Remove-PinnedRepo $Remove; return Get-PinnedRepo }
 
-    # Claude Code asks for a sign-in itself when it starts.
-    $status = Get-ClaudeStatus -SkipSignIn
-    if ($status -ne 'Ready') { throw (Get-ClaudeHelpText $status) }
+        # Claude Code asks for a sign-in itself when it starts.
+        $status = Get-ClaudeStatus -SkipSignIn
+        if ($status -ne 'Ready') { throw (Get-ClaudeHelpText $status) }
 
-    $items = @(Get-RepoItem) + @(Get-ClaudeSession $Sessions)
-    if (-not $items) {
-        Write-Host 'No pinned repos or sessions yet. Choose repos to pin with: ccl -Setup'
-        return
+        $check = Start-UpdateCheck
+        $items = @(Get-RepoItem) + @(Get-ClaudeSession $Sessions)
+        if (-not $items) {
+            Write-Host 'No pinned repos or sessions yet. Choose repos to pin with: ccl -Setup'
+            return
+        }
+
+        $choice = Show-Picker $items ($script:LauncherView + @{ Notice = Get-UpdateNotice $check })
+        if ($choice) { Invoke-Choice $choice }
     }
-
-    $choice = Show-Picker $items
-    if ($choice) { Invoke-Choice $choice }
+    catch {
+        # Shows the message without the location in this file.
+        $PSCmdlet.ThrowTerminatingError($_)
+    }
 }
 
 Set-Alias -Name ccl -Value Start-ClaudeLauncher

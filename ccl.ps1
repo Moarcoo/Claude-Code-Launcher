@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'Add')] [string[]] $Add,
     [Parameter(Mandatory, ParameterSetName = 'Remove')] [string[]] $Remove,
     [Parameter(ParameterSetName = 'Pick')] [int] $Sessions,
+    [Parameter(Mandatory, ParameterSetName = 'Update')] [switch] $Update,
     [Parameter(Mandatory, ParameterSetName = 'Help')] [Alias('h', '-help')] [switch] $Help
 )
 
