@@ -1,6 +1,8 @@
 Set-StrictMode -Version Latest
 
 $script:TailBytes = 256KB
+# Where Claude Code puts the worktrees it creates itself.
+$script:WorktreePattern = '^(?<repo>.+?)[\\/]\.claude[\\/]worktrees[\\/][^\\/]+'
 $script:Project = 'https://github.com/Moarcoo/Claude-Code-Launcher'
 # Without the Id filter the Gallery answers from its search index, which lags behind and includes similar names.
 $script:Feed = "https://www.powershellgallery.com/api/v2/FindPackagesById()?id='ClaudeCodeLauncher'&`$filter=IsLatestVersion%20and%20Id%20eq%20'ClaudeCodeLauncher'"
@@ -8,7 +10,7 @@ $script:LauncherView = @{
     Tabs        = 'Recent', 'Session', 'Repo'
     Heading     = @{ Recent = 'Recent'; Session = 'Resume'; Repo = 'New session' }
     Empty       = @{ Recent = 'Nothing used yet.'; Session = 'No sessions yet.'; Repo = 'No folders yet. Pin one with: ccl add <folder>' }
-    Placeholder = 'type a repo or title'
+    Placeholder = 'type a repo, branch or title'
     Hint        = '←→ switch tab · ↑↓ move · type to search · Enter open · Esc quit'
 }
 
@@ -281,7 +283,16 @@ function Read-SessionStart([IO.StreamReader] $Reader) {
         try { $entry = $line | ConvertFrom-Json -AsHashtable } catch { continue }
         if (-not $entry['cwd']) { continue }
         if ($entry['entrypoint'] -like 'sdk*') { return }
-        return $entry['cwd']
+        return $entry
+    }
+}
+
+function Find-Branch([string[]] $Line) {
+    # The last one, because the branch can change during a session.
+    for ($i = $Line.Count - 1; $i -ge 0; $i--) {
+        if ($Line[$i] -notmatch '"gitBranch":"') { continue }
+        try { $entry = $Line[$i] | ConvertFrom-Json -AsHashtable } catch { continue }
+        if ($entry['gitBranch']) { return $entry['gitBranch'] }
     }
 }
 
@@ -291,12 +302,17 @@ function Read-Session([IO.FileInfo] $File) {
     $stream = Open-Transcript $File.FullName
     try {
         $reader = [IO.StreamReader]::new($stream)
-        $cwd = Read-SessionStart $reader
-        if (-not $cwd) { return }
+        $start = Read-SessionStart $reader
+        if (-not $start) { return }
+        $cwd = $start['cwd']
 
         $reader.DiscardBufferedData()
         [void] $stream.Seek([Math]::Max(0, $stream.Length - $script:TailBytes), 'Begin')
-        $title = Find-Title ($reader.ReadToEnd() -split "`n")
+        $tail = $reader.ReadToEnd() -split "`n"
+        $title = Find-Title $tail
+        $branch = (Find-Branch $tail) ?? $start['gitBranch']
+        # Claude Code writes HEAD when no branch was checked out.
+        if ($branch -ceq 'HEAD') { $branch = '' }
 
         if (-not $title) {
             $reader.DiscardBufferedData()
@@ -312,17 +328,18 @@ function Read-Session([IO.FileInfo] $File) {
     }
 
     [pscustomobject]@{
-        Kind  = 'Session'
-        Id    = $File.BaseName
-        Path  = $cwd
-        Repo  = Get-RepoLabel $cwd
-        Title = ConvertTo-PlainText $title
-        Time  = $File.LastWriteTime
+        Kind   = 'Session'
+        Id     = $File.BaseName
+        Path   = $cwd
+        Repo   = Get-RepoLabel $cwd
+        Branch = ConvertTo-PlainText $branch
+        Title  = ConvertTo-PlainText $title
+        Time   = $File.LastWriteTime
     }
 }
 
 function Get-RepoLabel([string] $Path) {
-    if ($Path -match '^(?<repo>.+?)[\\/]\.claude[\\/]worktrees[\\/]') {
+    if ($Path -match $script:WorktreePattern) {
         return "$(($Matches.repo -split '[\\/]')[-1]) (worktree)"
     }
 
@@ -332,6 +349,65 @@ function Get-RepoLabel([string] $Path) {
 function ConvertTo-PlainText([string] $Text) {
     # Control characters in a prompt would otherwise reach the terminal as escape sequences.
     ($Text -replace '[\p{C}\s]+', ' ').Trim()
+}
+
+# An unreachable network share can block for many seconds, so nothing is read from one.
+function Test-NetworkPath([string] $Path) {
+    $Path -match '^[\\/]{2}'
+}
+
+# These read git's own files instead of running git, which would be too slow for a long list.
+function Get-GitFolder([string] $Path) {
+    if (Test-NetworkPath $Path) { return }
+
+    $git = Join-Path $Path '.git'
+    if (Test-Path -LiteralPath $git -PathType Container) { return $git }
+    if (-not (Test-Path -LiteralPath $git -PathType Leaf)) { return }
+
+    # In a worktree or submodule .git is a file that points to the real folder.
+    if ((Get-Content -LiteralPath $git -TotalCount 1) -notmatch '^gitdir: (?<folder>.+)$') { return }
+    $folder = [IO.Path]::GetFullPath($Matches.folder, $Path)
+    if (-not (Test-NetworkPath $folder)) { $folder }
+}
+
+function Get-GitBranch([string] $Path) {
+    try {
+        # The folder can also be somewhere inside a repo.
+        $git = $null
+        for ($folder = $Path; $folder -and -not $git; $folder = [IO.Path]::GetDirectoryName($folder)) {
+            $git = Get-GitFolder $folder
+        }
+        if (-not $git) { return '' }
+
+        $head = Get-Content -LiteralPath (Join-Path $git 'HEAD') -TotalCount 1
+        # Git writes .invalid when the branch is stored elsewhere, in the reftable format.
+        if ($head -match '^ref: refs/heads/(?<branch>.+)$' -and $Matches.branch -ne '.invalid') {
+            return ConvertTo-PlainText $Matches.branch
+        }
+        if ($head -match '^[0-9a-f]{40,64}$') { return $head.Substring(0, 7) }
+    }
+    catch { Write-Verbose "No branch for ${Path}: $_" }
+    ''
+}
+
+function Get-GitWorktree([string] $Path) {
+    try {
+        $git = Get-GitFolder $Path
+        $list = $git ? (Join-Path $git 'worktrees') : $null
+        if (-not $list -or -not (Test-Path -LiteralPath $list)) { return }
+        $entries = Get-ChildItem -LiteralPath $list -Directory
+    }
+    catch { Write-Verbose "No worktrees for ${Path}: $_"; return }
+
+    foreach ($entry in $entries) {
+        try {
+            $link = Get-Content -LiteralPath (Join-Path $entry.FullName 'gitdir') -TotalCount 1
+            $link = [IO.Path]::GetFullPath($link, $entry.FullName)
+            # Git keeps the entry of a worktree whose folder was deleted by hand.
+            if (-not (Test-NetworkPath $link) -and (Test-Path -LiteralPath $link)) { [IO.Path]::GetDirectoryName($link) }
+        }
+        catch { Write-Verbose "Skipped $($entry.FullName): $_" }
+    }
 }
 
 function Get-ClaudeSession([int] $First = 50) {
@@ -355,15 +431,17 @@ function Get-ClaudeFolder {
     $folders = foreach ($project in Get-ChildItem -LiteralPath $projects -Directory) {
         $files = Get-ChildItem -LiteralPath $project.FullName -Filter '*.jsonl' -File | Sort-Object LastWriteTime -Descending
         foreach ($file in $files) {
-            $cwd = $null
+            $start = $null
             try {
                 $stream = Open-Transcript $file.FullName
-                try { $cwd = Read-SessionStart ([IO.StreamReader]::new($stream)) } finally { $stream.Dispose() }
+                try { $start = Read-SessionStart ([IO.StreamReader]::new($stream)) } finally { $stream.Dispose() }
             }
             catch { Write-Verbose "Skipped $($file.FullName): $_" }
 
-            if ($cwd) {
-                [pscustomobject]@{ Path = $cwd -replace '[\\/]\.claude[\\/]worktrees[\\/].*$'; Time = $file.LastWriteTime }
+            if ($start) {
+                $folder = $repo = $start['cwd']
+                if ($folder -match $script:WorktreePattern) { $folder, $repo = $Matches[0], $Matches.repo }
+                [pscustomobject]@{ Path = $repo; Folder = $folder; Time = $file.LastWriteTime }
                 break
             }
         }
@@ -383,29 +461,46 @@ function Invoke-Setup {
     Write-Host 'Open a new terminal to use ccl.'
 }
 
-# Every folder with a Claude Code session, plus the pins, which can be folders without one.
+# Every folder with a Claude Code session, plus the pins, which can be folders without one. The worktrees of a repo come
+# right after it.
 function Get-RepoItem {
     # The newest comes first, so the first time found for a folder is its last use.
     $lastUse = [ordered]@{}
     foreach ($folder in Get-ClaudeFolder) {
-        $path = [IO.Path]::TrimEndingDirectorySeparator($folder.Path)
-        if (-not $lastUse.Contains($path)) { $lastUse[$path] = $folder.Time }
+        foreach ($path in $folder.Path, $folder.Folder) {
+            $path = [IO.Path]::TrimEndingDirectorySeparator($path)
+            if (-not $lastUse.Contains($path)) { $lastUse[$path] = $folder.Time }
+        }
     }
 
-    # A folder that is gone cannot be opened. An unreachable network share can block for many seconds, so it is not checked.
-    $paths = @($lastUse.Keys | Where-Object { $_ -match '^[\\/]{2}' -or (Test-Path -LiteralPath $_ -PathType Container) })
+    # A folder that is gone cannot be opened.
+    $paths = @($lastUse.Keys | Where-Object {
+        $_ -notmatch $script:WorktreePattern -and ((Test-NetworkPath $_) -or (Test-Path -LiteralPath $_ -PathType Container))
+    })
     foreach ($pin in @(Get-PinnedRepo)) {
         $path = [IO.Path]::TrimEndingDirectorySeparator($pin)
         if ($path -notin $paths) { $paths += $path }
     }
 
-    $items = foreach ($path in $paths) {
-        [pscustomobject]@{
-            Kind = 'Repo'; Id = $null; Path = $path; Repo = Get-RepoLabel $path; Title = $path; Time = $lastUse[$path]
-        }
+    $worktrees = @{}
+    foreach ($path in $paths) { $worktrees[$path] = @(Get-GitWorktree $path) }
+    $nested = @($worktrees.Values | ForEach-Object { $_ })
+
+    $groups = foreach ($path in $paths | Where-Object { $_ -notin $nested }) {
+        $items = @(New-RepoItem $path $lastUse[$path]) + @(
+            $worktrees[$path] | ForEach-Object { New-RepoItem $_ $lastUse[$_] -Worktree } | Sort-Object Time -Descending -Stable
+        )
+        [pscustomobject]@{ Items = $items; Time = ($items.Time | Sort-Object -Descending | Select-Object -First 1) }
     }
     # Stable, so pins that were never used stay in their own order, at the end.
-    $items | Sort-Object Time -Descending -Stable
+    $groups | Sort-Object Time -Descending -Stable | ForEach-Object { $_.Items }
+}
+
+function New-RepoItem([string] $Path, [object] $Time, [switch] $Worktree) {
+    [pscustomobject]@{
+        Kind = 'Repo'; Id = $null; Path = $Path; Repo = Get-RepoLabel $Path; Branch = Get-GitBranch $Path; Title = $Path
+        Time = $Time; Worktree = [bool] $Worktree
+    }
 }
 
 function Select-TabItem([object[]] $Item, [string] $Tab) {
@@ -413,13 +508,15 @@ function Select-TabItem([object[]] $Item, [string] $Tab) {
     if ($Tab -ne 'Recent') { return $Item | Where-Object Kind -eq $Tab }
 
     # A repo has the same time as its last session. The session goes first, so Enter resumes it.
-    $Item | Where-Object Time | Sort-Object Time, { $_.Kind -eq 'Session' } -Descending -Stable
+    # Using one of Claude Code's own worktrees counts as using its repo, so only the repo is listed.
+    $used = $Item | Where-Object { $_.Time -and ($_.Kind -eq 'Session' -or $_.Path -notmatch $script:WorktreePattern) }
+    $used | Sort-Object Time, { $_.Kind -eq 'Session' } -Descending -Stable
 }
 
 function Select-Item([object[]] $Item, [string] $Filter) {
     $words = @($Filter -split '\s+' | Where-Object { $_ })
     foreach ($candidate in $Item) {
-        $text = "$($candidate.Repo) $($candidate.Title)"
+        $text = "$($candidate.Repo) $($candidate.Branch) $($candidate.Title)"
         $misses = @($words | Where-Object { $text.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -lt 0 })
         if (-not $misses) { $candidate }
     }
@@ -441,16 +538,24 @@ function Limit-Text([string] $Text, [int] $Width) {
 
 function Format-Screen([object[]] $Item, [int] $Selected, [string] $Filter, [int] $Width, [int] $Height, [hashtable] $View = $script:LauncherView, [string] $Tab) {
     $esc = [char] 27
-    $dim, $blue, $yellow, $bold, $inverse, $reset = "$esc[2m", "$esc[38;2;95;175;255m", "$esc[33m", "$esc[1m", "$esc[7m", "$esc[0m"
+    $dim, $blue, $cyan, $yellow, $bold, $inverse, $reset = "$esc[2m", "$esc[38;2;95;175;255m", "$esc[36m", "$esc[33m", "$esc[1m", "$esc[7m", "$esc[0m"
     $Width = [Math]::Max($Width - 1, 1)
     $tabs = @(if ($Height -gt 5) { $View['Tabs'] })
     $notice = $Height -gt ($tabs ? 6 : 5) ? $View['Notice'] : $null
 
+    # A search can hide the repo above a worktree, so only the full list draws the branch line.
+    $labels = @($Item | ForEach-Object { ($Tab -eq 'Repo' -and -not $Filter -and $_.Worktree ? '└ ' : '') + $_.Repo })
     $labelWidth = [Math]::Min(42, [int]($Width / 3))
+    $branchWidth = 0
     if ($Item) {
         $labelWidth = [Math]::Max([Math]::Min($labelWidth, $Width - 10), 1)
-        $longest = ($Item | ForEach-Object { $_.Repo.Length } | Measure-Object -Maximum).Maximum
+        $longest = ($labels | Measure-Object Length -Maximum).Maximum
         $labelWidth = [Math]::Min($labelWidth, $longest)
+
+        # The title needs the space more, so a narrow terminal has no branches.
+        $longest = ($Item | ForEach-Object { $_.Branch.Length } | Measure-Object -Maximum).Maximum
+        $space = [Math]::Min(24, [int][Math]::Floor(($Width - $labelWidth - 10) / 3))
+        if ($space -ge 10) { $branchWidth = [Math]::Min($space, $longest) }
     }
 
     $rows = [Collections.Generic.List[string]]::new()
@@ -458,15 +563,16 @@ function Format-Screen([object[]] $Item, [int] $Selected, [string] $Filter, [int
     for ($i = 0; $i -lt $Item.Count; $i++) {
         $current = $Item[$i]
         $age = $current.Time ? (Format-Age $current.Time) : ''
-        $label = (Limit-Text $current.Repo $labelWidth).PadRight($labelWidth)
+        $label = (Limit-Text $labels[$i] $labelWidth).PadRight($labelWidth)
+        $branch = $branchWidth ? (Limit-Text $current.Branch $branchWidth).PadRight($branchWidth) + '  ' : ''
         $title = $Tab -eq 'Recent' -and $current.Kind -eq 'Repo' ? "New session in $($current.Title)" : $current.Title
-        $title = Limit-Text $title ($Width - $labelWidth - 10)
+        $title = Limit-Text $title ($Width - $labelWidth - 10 - $branch.Length)
         if ($i -eq $Selected) {
             $selectedRow = $rows.Count
-            $rows.Add("$blue$bold❯ $($age.PadLeft(4))  $label  $title$reset")
+            $rows.Add("$blue$bold❯ $($age.PadLeft(4))  $label  $branch$title$reset")
         }
         else {
-            $rows.Add("  $dim$($age.PadLeft(4))$reset  $label  $dim$title$reset")
+            $rows.Add("  $dim$($age.PadLeft(4))$reset  $label  $cyan$branch$reset$dim$title$reset")
         }
     }
     if (-not $Item) {
@@ -597,7 +703,7 @@ Pick a folder or a previous session, then start Claude Code there.
   ccl help               Show this help
 
 In the launcher:
-  type                   Search folder names and session titles
+  type                   Search folder names, branches and session titles
   Left, Right            Switch between Recent, Resume and New session
   Up, Down               Move
   Enter                  Open
