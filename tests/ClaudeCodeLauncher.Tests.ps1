@@ -23,9 +23,9 @@ function New-Key($Key, $Char = 0, [switch] $Control) {
     [ConsoleKeyInfo]::new([char] $Char, $Key, $false, $false, $Control)
 }
 
-function Invoke-Picker($Item, [object[]] $Keys, [switch] $Multiple, [string[]] $Tabs) {
+function Invoke-Picker($Item, [object[]] $Keys, [string[]] $Tabs) {
     $queue = [Collections.Queue]::new($Keys)
-    & $module { param($i, $k, $m, $t) Read-Choice $i { $k.Dequeue() }.GetNewClosure() {} -Multiple:$m -Tabs $t } $Item $queue $Multiple $Tabs
+    & $module { param($i, $k, $t) Read-Choice $i { $k.Dequeue() }.GetNewClosure() {} -Tabs $t } $Item $queue $Tabs
 }
 
 function Get-Status($VersionExit, $AuthExit, [switch] $SkipSignIn) {
@@ -59,7 +59,7 @@ try {
 
     Assert-Equal 'worktree label' 'Repo (worktree)' (& $module { Get-RepoLabel 'D:\x\Repo\.claude\worktrees\name' })
 
-    Assert-Equal 'no pins at first' 0 @(& $module { Get-RepoItem }).Count
+    Assert-Equal 'lists folders with sessions without a pin' $repoA (& $module { Get-RepoItem }).Path
     Assert-Equal 'pin by wildcard' $repoA, $repoB (ccl add (Join-Path $root 'repos/*'))
     Assert-Equal 'pin twice' $repoA, $repoB (ccl add $repoA)
     Assert-Equal 'unpin' $repoB (ccl remove $repoA)
@@ -68,17 +68,44 @@ try {
 
     Assert-Equal 'help' $true ((ccl help) -match 'ccl add')
 
+    $project = Join-Path $root 'home/projects/p'
+    $getRepos = { Get-RepoItem | ForEach-Object { "$($_.Repo) $([bool] $_.Time)" } }
+    Assert-Equal 'unused repos go last' 'Alpha True', 'Beta False' (& $module $getRepos)
+    New-Item -ItemType Directory (Join-Path $root 'home/projects/worktree') | Out-Null
+    New-Transcript 'moved' 7 @{ type = 'user'; cwd = "$repoB/.claude/worktrees/x"; entrypoint = 'cli' }
+    Move-Item (Join-Path $project 'moved.jsonl') (Join-Path $root 'home/projects/worktree')
+    Assert-Equal 'a worktree counts as use of its repo' 'Alpha True', 'Beta True' (& $module $getRepos)
+    (Get-Item (Join-Path $root 'home/projects/worktree/moved.jsonl')).LastWriteTime = Get-Date
+    Assert-Equal 'repos sorted by last use' 'Beta True', 'Alpha True' (& $module $getRepos)
+    ccl remove (Join-Path $root 'repos/*') | Out-Null
+    Assert-Equal 'folders without pins, a worktree as its repo' 'Beta True', 'Alpha True' (& $module $getRepos)
+    New-Transcript 'gone' 1 @{ type = 'user'; cwd = "$repoB-gone"; entrypoint = 'cli' }
+    Move-Item (Join-Path $project 'gone.jsonl') (Join-Path $root 'home/projects/worktree/moved.jsonl') -Force
+    Assert-Equal 'leaves out a folder that is gone' 'Alpha True' (& $module $getRepos)
+    ccl add $repoA, $repoB | Out-Null
+    Remove-Item (Join-Path $root 'home/projects/worktree') -Recurse
+
+    # Alpha gets the time of its last session with a prompt, Beta was never used.
     $items = @(& $module { Get-RepoItem }) + @($sessions)
+    $items[0].Time = $sessions[0].Time
     Assert-Equal 'enter opens the first' $repoA (Invoke-Picker $items (New-Key Enter)).Path
-    Assert-Equal 'tab goes to the next section' 'ai' (Invoke-Picker $items (New-Key Tab), (New-Key Enter)).Id
     Assert-Equal 'down, down, up' $repoB (Invoke-Picker $items (New-Key DownArrow), (New-Key DownArrow), (New-Key UpArrow), (New-Key Enter)).Path
     Assert-Equal 'up wraps to the end' 'quoted' (Invoke-Picker $items (New-Key UpArrow), (New-Key Enter)).Id
     Assert-Equal 'filter' 'custom' (Invoke-Picker $items (New-Key R 'r'), (New-Key E 'e'), (New-Key N 'n'), (New-Key Enter)).Id
-    Assert-Equal 'enter without a match waits' $repoA (Invoke-Picker $items (New-Key Z '~'), (New-Key Enter), (New-Key Tab), (New-Key UpArrow), (New-Key Backspace), (New-Key Enter)).Path
+    Assert-Equal 'enter without a match waits' $repoA (Invoke-Picker $items (New-Key Z '~'), (New-Key Enter), (New-Key UpArrow), (New-Key Backspace), (New-Key Enter)).Path
     Assert-Equal 'escape clears, then quits' 0 @(Invoke-Picker $items (New-Key A 'a'), (New-Key Escape), (New-Key Escape)).Count
     Assert-Equal 'ctrl+c quits' 0 @(Invoke-Picker $items (New-Key C 3 -Control)).Count
 
-    $tabs = & $module { $script:LauncherView.Tabs }
+    $all = & $module { $script:LauncherView.Tabs }
+    $recent = @(& $module { param($i) Select-TabItem $i Recent } $items)
+    Assert-Equal 'recent mixes sessions and used repos by time' "Session $repoA", "Repo $repoA", "Session $repoA" ($recent[0..2] | ForEach-Object { "$($_.Kind) $($_.Path)" })
+    Assert-Equal 'recent leaves out unused repos' 6 $recent.Count
+    Assert-Equal 'starts on the recent tab' 'Repo' (Invoke-Picker $items (New-Key DownArrow), (New-Key Enter) -Tabs $all).Kind
+    Assert-Equal 'resume comes after recent' 'custom' (Invoke-Picker $items (New-Key RightArrow), (New-Key DownArrow), (New-Key Enter) -Tabs $all).Id
+    Assert-Equal 'starts on new with only unused repos' $repoB (Invoke-Picker $items[1] (New-Key Enter) -Tabs $all).Path
+    Assert-Equal 'recent marks a new session' $true ((& $module { param($i) (Format-Screen $i 0 '' 120 20 -Tab Recent) -join "`n" } $recent) -match 'New session in ')
+
+    $tabs = 'Session', 'Repo'
     Assert-Equal 'starts on the resume tab' 'ai' (Invoke-Picker $items (New-Key Enter) -Tabs $tabs).Id
     foreach ($key in 'RightArrow', 'LeftArrow', 'Tab') {
         Assert-Equal "$key switches to new" $repoA (Invoke-Picker $items (New-Key $key), (New-Key Enter) -Tabs $tabs).Path
@@ -182,7 +209,7 @@ try {
         Assert-Equal 'command for other shells checks the number' $true ((& $pwsh -NoProfile -File $shim sessions 0 *>&1 | Out-String) -match 'from 1 to 1000')
         foreach ($entry in $shim, (Join-Path $PSScriptRoot '../ccl.ps1')) {
             $output = & $pwsh -NoProfile -File $entry init *>&1 | Out-String
-            Assert-Equal 'init starts the setup' $true ($output -match 'needs an interactive terminal')
+            Assert-Equal 'init finishes without questions' $true ($LASTEXITCODE -eq 0 -and $output -match 'Open a new terminal')
             foreach ($argument in 'unknown', '-Update') {
                 $output = & $pwsh -NoProfile -File $entry $argument *>&1 | Out-String
                 Assert-Equal "unknown command $argument" $true ($LASTEXITCODE -eq 1 -and $output -match "Unknown command '$argument'" -and $output -notmatch 'ccl\.ps1:')
@@ -200,53 +227,13 @@ try {
         $env:PSModulePath = $modulePath
     }
 
-    $gitRepo = (New-Item -ItemType Directory -Force (Join-Path $root 'repos/Git')).FullName
-    $deep = (New-Item -ItemType Directory -Force (Join-Path $gitRepo 'src/deep')).FullName
-    New-Item -ItemType Directory -Force (Join-Path $gitRepo '.git') | Out-Null
-    Set-Content (Join-Path $deep 'file.txt') 'x'
-    $history = Join-Path $root 'history.txt'
-    Set-Content $history "cd $repoA", 'cd relative', 'git status', "Set-Location -Path '$deep'", 'cd ..', "cd `"$repoB`"", 'cd ~'
-    Assert-Equal 'folders from the history, newest first' $HOME, $repoB, $deep, $repoA (& $module { param($f) Get-HistoryFolder $f } $history).Path
-
-    if ($IsWindows) {
-        $recent = (New-Item -ItemType Directory -Force (Join-Path $root 'recent')).FullName
-        $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $recent 'file.lnk'))
-        $link.TargetPath = Join-Path $deep 'file.txt'
-        $link.Save()
-        Assert-Equal 'target of a recent shortcut' (Join-Path $deep 'file.txt') (& $module { param($f) Get-RecentShortcut $f } $recent).Path
-    }
-    Assert-Equal 'git root of a file' $gitRepo (& $module { param($f) Find-GitRoot $f } (Join-Path $deep 'file.txt'))
-
     Assert-Equal 'claude folders' $repoA (& $module { Get-ClaudeFolder }).Path
 
-    $getSetup = {
-        param($a, $b, $git, $claude)
-        function Get-RecentFolder { foreach ($p in $a, $b, $git, "$git/", $HOME, "$git-gone", ($IsWindows ? "$env:windir\System32" : '/')) { [pscustomobject]@{ Path = $p; Time = $null } } }
-        Get-SetupItem -IncludeClaude:$claude
-    }
-    ccl remove (Join-Path $root 'repos/*') | Out-Null
-    $setup = @(& $module $getSetup $repoA $repoB $gitRepo $true)
-    Assert-Equal 'setup lists claude folders first, without duplicates' "Claude $repoA", "Recent $repoB", "Recent $gitRepo" ($setup | ForEach-Object { "$($_.Kind) $($_.Path)" })
-    Assert-Equal 'first setup selects claude folders' $true, $false, $false $setup.Checked
-    Assert-Equal 'setup without claude' 'Recent', 'Recent', 'Recent' (& $module $getSetup $repoA $repoB $gitRepo $false).Kind
-
-    ccl add $repoB | Out-Null
-    $setup = @(& $module $getSetup $repoA $repoB $gitRepo $true)
-    Assert-Equal 'later setup selects only the pins' 'Pinned True', 'Claude False', 'Recent False' ($setup | ForEach-Object { "$($_.Kind) $($_.Checked)" })
-
-    Assert-Equal 'enter confirms the selection' $true (Invoke-Picker $setup (New-Key Spacebar ' '), (New-Key DownArrow), (New-Key Spacebar ' '), (New-Key Enter) -Multiple)
-    Assert-Equal 'space toggles' $false, $true, $false $setup.Checked
-    Assert-Equal 'escape skips the selection' 0 @(Invoke-Picker $setup (New-Key Escape) -Multiple).Count
-
     foreach ($size in @(120, 30), @(40, 8), @(20, 7), @(20, 6), @(20, 5)) {
-        $lines = @(& $module { param($i, $w, $h) Format-Screen $i 1 '' $w $h $script:SetupView } $setup $size[0] $size[1])
-        $plain = $lines -replace '\x1b\[[0-9;]*m'
-        Assert-Equal "setup fits $($size -join 'x')" $true ($lines.Count -le $size[1] -and -not ($plain | Where-Object Length -ge $size[0]))
         $withNotice = @(& $module { param($i, $w, $h) Format-Screen $i 1 '' $w $h ($script:LauncherView + @{ Notice = 'Update available: ' + 'x' * 200 }) Session } $sessions $size[0] $size[1])
         $plainNotice = $withNotice -replace '\x1b\[[0-9;]*m'
         Assert-Equal "notice fits $($size -join 'x')" $true ($withNotice.Count -le $size[1] -and -not ($plainNotice | Where-Object Length -ge $size[0]))
         Assert-Equal "notice on top $($size -join 'x')" ($size[1] -gt 6) ($plainNotice[0] -match '^Update available')
-        Assert-Equal "setup shows the selected box $($size -join 'x')" 1 @($plain -match '^❯.*\[x\]').Count
     }
 }
 finally {

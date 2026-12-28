@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Claude Code Launcher (`ccl`) is a terminal launcher for Claude Code: pick a pinned repository or resume an earlier
+Claude Code Launcher (`ccl`) is a terminal launcher for Claude Code: pick a folder or resume an earlier
 session. It is a plain PowerShell 7.2+ module without dependencies. Usage and install steps are in [README.md](README.md).
 
 ## Layout
@@ -57,4 +57,4 @@ never ask for the API key.
 - Every screen line must be narrower than the terminal; the size tests check this.
 - Strict mode is on: check that a property exists before reading an optional one.
 - `.cmd` files need CRLF line endings, `bin/ccl` needs LF.
-- Suggested folders and shell history are private: read them locally, never log or send them.
+- Session titles and folder names are private: read them locally, never log or send them.

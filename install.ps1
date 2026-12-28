@@ -1,12 +1,12 @@
 #Requires -Version 7.2
 <#
 .SYNOPSIS
-Adds the ccl command in this folder to your user PATH and lets you choose the folders to pin.
+Adds the ccl command in this folder to your user PATH and checks whether Claude Code works.
 .EXAMPLE
 ./install.ps1
 .EXAMPLE
 ./install.ps1 -Repos D:\Repos\*
-Pins these folders instead of asking.
+Also pins these folders.
 .EXAMPLE
 ./install.ps1 -Uninstall
 #>
@@ -37,5 +37,5 @@ if ($Uninstall) {
 }
 
 & $module { param($folder) Add-ToPath $folder } $bin
-if ($Repos) { & $ccl add @Repos } else { & $ccl init }
-Write-Host 'Done. Open a new terminal and run: ccl'
+if ($Repos) { & $ccl add @Repos }
+& $ccl init

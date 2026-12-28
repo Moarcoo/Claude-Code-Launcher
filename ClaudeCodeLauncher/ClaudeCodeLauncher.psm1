@@ -5,16 +5,11 @@ $script:Project = 'https://github.com/Moarcoo/Claude-Code-Launcher'
 # Without the Id filter the Gallery answers from its search index, which lags behind and includes similar names.
 $script:Feed = "https://www.powershellgallery.com/api/v2/FindPackagesById()?id='ClaudeCodeLauncher'&`$filter=IsLatestVersion%20and%20Id%20eq%20'ClaudeCodeLauncher'"
 $script:LauncherView = @{
-    Tabs        = 'Session', 'Repo'
-    Heading     = @{ Session = 'Resume'; Repo = 'New session' }
-    Empty       = @{ Session = 'No sessions yet.'; Repo = 'No pinned repos yet. Pin one with: ccl add <folder>' }
+    Tabs        = 'Recent', 'Session', 'Repo'
+    Heading     = @{ Recent = 'Recent'; Session = 'Resume'; Repo = 'New session' }
+    Empty       = @{ Recent = 'Nothing used yet.'; Session = 'No sessions yet.'; Repo = 'No folders yet. Pin one with: ccl add <folder>' }
     Placeholder = 'type a repo or title'
     Hint        = '←→ switch tab · ↑↓ move · type to search · Enter open · Esc quit'
-}
-$script:SetupView = @{
-    Heading     = @{ Pinned = 'Pinned now'; Claude = 'Recent Claude Code folders'; Recent = 'Recently used folders' }
-    Placeholder = 'type a folder name'
-    Hint        = 'Space select · Enter pin selected · Esc skip · ↑↓ move · Tab next section · type to search'
 }
 
 function Get-ClaudeHome {
@@ -377,88 +372,6 @@ function Get-ClaudeFolder {
     $folders | Sort-Object Time -Descending
 }
 
-function Find-GitRoot([string] $Path) {
-    for ($folder = $Path; $folder; $folder = [IO.Path]::GetDirectoryName($folder)) {
-        if (Test-Path -LiteralPath (Join-Path $folder '.git')) { return $folder }
-    }
-}
-
-function Get-RecentShortcut([string] $Folder) {
-    if (-not $IsWindows -or -not (Test-Path -LiteralPath $Folder)) { return }
-
-    $shell = New-Object -ComObject WScript.Shell
-    foreach ($link in Get-ChildItem -LiteralPath $Folder -Filter '*.lnk' -File | Sort-Object LastWriteTime -Descending) {
-        try { $target = $shell.CreateShortcut($link.FullName).TargetPath } catch { continue }
-        if ($target) { [pscustomobject]@{ Path = $target; Time = $link.LastWriteTime } }
-    }
-}
-
-function Get-HistoryFolder([string] $File) {
-    if (-not (Test-Path -LiteralPath $File)) { return }
-
-    $lines = @(Get-Content -LiteralPath $File -Tail 5000)
-    [array]::Reverse($lines)
-    foreach ($line in $lines) {
-        if ($line -notmatch '^\s*(?:cd|chdir|sl|pushd|Set-Location|Push-Location)\s+(?:-(?:Literal)?Path\s+)?(["'']?)(?<path>[^"'';|&]+)\1\s*$') { continue }
-
-        $path = $Matches.path.Trim() -replace '^~(?=$|[\\/])', $HOME.Replace('$', '$$')
-        # A relative path says nothing without the folder it was typed in.
-        if ([IO.Path]::IsPathFullyQualified($path)) { [pscustomobject]@{ Path = $path; Time = $null } }
-    }
-}
-
-function Get-RecentFolder {
-    $history = $IsWindows ? (Join-Path $env:APPDATA 'Microsoft/Windows/PowerShell') : (Join-Path $HOME '.local/share/powershell')
-    $sources = @(
-        if ($IsWindows) { Get-RecentShortcut (Join-Path $env:APPDATA 'Microsoft/Windows/Recent') }
-        Get-HistoryFolder (Join-Path $history 'PSReadLine/ConsoleHost_history.txt')
-    )
-
-    foreach ($source in $sources) {
-        # An unreachable network share can block for many seconds.
-        if ($source.Path -match '^[\\/]{2}' -or -not (Test-Path -LiteralPath $source.Path)) { continue }
-
-        $folder = Find-GitRoot $source.Path
-        if (-not $folder -and (Test-Path -LiteralPath $source.Path -PathType Container)) { $folder = $source.Path }
-        if ($folder) { [pscustomobject]@{ Path = $folder; Time = $source.Time } }
-    }
-}
-
-function Get-SetupItem([switch] $IncludeClaude, [int] $First = 20) {
-    $pinned = @(Get-PinnedRepo | Where-Object { $_ })
-    $sources = [ordered]@{
-        Pinned = @($pinned | ForEach-Object { [pscustomobject]@{ Path = $_; Time = $null } })
-        Claude = @(if ($IncludeClaude) { Get-ClaudeFolder })
-        Recent = @(Get-RecentFolder)
-    }
-
-    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    [void] $seen.Add($HOME)
-    $system = @(if ($IsWindows) { "$env:APPDATA\", "$env:windir\" })
-    foreach ($kind in $sources.Keys) {
-        $count = 0
-        foreach ($source in $sources[$kind]) {
-            $path = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($source.Path))
-            if ($kind -ne 'Pinned') {
-                if ($count -ge $First) { break }
-                if ($path -eq [IO.Path]::GetPathRoot($path) -or -not (Test-Path -LiteralPath $path)) { continue }
-                if ($system | Where-Object { $path.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }) { continue }
-            }
-            if (-not $seen.Add($path)) { continue }
-
-            $count++
-            [pscustomobject]@{
-                Kind    = $kind
-                Path    = $path
-                Repo    = Get-RepoLabel $path
-                Title   = $path
-                Time    = $source.Time
-                Checked = $kind -eq 'Pinned' -or ($kind -eq 'Claude' -and -not $pinned)
-            }
-        }
-    }
-}
-
 function Invoke-Setup {
     if ((Get-InstallKind) -eq 'Gallery') {
         $folder = $IsWindows ? "$env:LOCALAPPDATA\Programs\ClaudeCodeLauncher" : (Join-Path $HOME '.local/share/claude-code-launcher')
@@ -467,36 +380,40 @@ function Invoke-Setup {
 
     $status = Get-ClaudeStatus
     if ($status -ne 'Ready') { Write-Host "$(Get-ClaudeHelpText $status)`n" -ForegroundColor Yellow }
-
-    if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
-        Write-Host 'Choosing folders needs an interactive terminal. Run this in one: ccl init'
-        return
-    }
-
-    $items = @(Get-SetupItem -IncludeClaude:($status -eq 'Ready'))
-    if (-not $items) {
-        Write-Host 'No recent folders found. Pin one with: ccl add <folder>'
-        return
-    }
-
-    if ($status -ne 'Ready') { [void] (Read-Host 'Press Enter to choose folders to pin') }
-
-    if (-not (Show-Picker $items $script:SetupView -Multiple)) {
-        Write-Host 'Skipped choosing folders, your pins are unchanged. Choose them later with: ccl init'
-        return
-    }
-
-    $chosen = @($items | Where-Object Checked)
-    Save-PinnedRepo @($chosen.Path | Sort-Object -Unique)
-    Write-Host "Pinned folders: $($chosen.Count). Change them with: ccl init"
+    Write-Host 'Open a new terminal to use ccl.'
 }
 
+# Every folder with a Claude Code session, plus the pins, which can be folders without one.
 function Get-RepoItem {
-    foreach ($path in @(Get-PinnedRepo)) {
+    # The newest comes first, so the first time found for a folder is its last use.
+    $lastUse = [ordered]@{}
+    foreach ($folder in Get-ClaudeFolder) {
+        $path = [IO.Path]::TrimEndingDirectorySeparator($folder.Path)
+        if (-not $lastUse.Contains($path)) { $lastUse[$path] = $folder.Time }
+    }
+
+    # A folder that is gone cannot be opened. An unreachable network share can block for many seconds, so it is not checked.
+    $paths = @($lastUse.Keys | Where-Object { $_ -match '^[\\/]{2}' -or (Test-Path -LiteralPath $_ -PathType Container) })
+    foreach ($pin in @(Get-PinnedRepo)) {
+        $path = [IO.Path]::TrimEndingDirectorySeparator($pin)
+        if ($path -notin $paths) { $paths += $path }
+    }
+
+    $items = foreach ($path in $paths) {
         [pscustomobject]@{
-            Kind = 'Repo'; Id = $null; Path = $path; Repo = Get-RepoLabel $path; Title = $path; Time = $null
+            Kind = 'Repo'; Id = $null; Path = $path; Repo = Get-RepoLabel $path; Title = $path; Time = $lastUse[$path]
         }
     }
+    # Stable, so pins that were never used stay in their own order, at the end.
+    $items | Sort-Object Time -Descending -Stable
+}
+
+function Select-TabItem([object[]] $Item, [string] $Tab) {
+    if (-not $Tab) { return $Item }
+    if ($Tab -ne 'Recent') { return $Item | Where-Object Kind -eq $Tab }
+
+    # A repo has the same time as its last session. The session goes first, so Enter resumes it.
+    $Item | Where-Object Time | Sort-Object Time, { $_.Kind -eq 'Session' } -Descending -Stable
 }
 
 function Select-Item([object[]] $Item, [string] $Filter) {
@@ -530,29 +447,20 @@ function Format-Screen([object[]] $Item, [int] $Selected, [string] $Filter, [int
     $notice = $Height -gt ($tabs ? 6 : 5) ? $View['Notice'] : $null
 
     $labelWidth = [Math]::Min(42, [int]($Width / 3))
-    $boxWidth = 0
     if ($Item) {
-        if ($Item[0].PSObject.Properties['Checked']) { $boxWidth = 4 }
-        $labelWidth = [Math]::Max([Math]::Min($labelWidth, $Width - 10 - $boxWidth), 1)
+        $labelWidth = [Math]::Max([Math]::Min($labelWidth, $Width - 10), 1)
         $longest = ($Item | ForEach-Object { $_.Repo.Length } | Measure-Object -Maximum).Maximum
         $labelWidth = [Math]::Min($labelWidth, $longest)
     }
 
     $rows = [Collections.Generic.List[string]]::new()
     $selectedRow = 0
-    $section = $null
     for ($i = 0; $i -lt $Item.Count; $i++) {
         $current = $Item[$i]
-        if (-not $View['Tabs'] -and $current.Kind -ne $section) {
-            if ($section) { $rows.Add('') }
-            $section = $current.Kind
-            $rows.Add("$dim$(Limit-Text $View.Heading[$section] $Width)$reset")
-        }
-
         $age = $current.Time ? (Format-Age $current.Time) : ''
         $label = (Limit-Text $current.Repo $labelWidth).PadRight($labelWidth)
-        if ($boxWidth) { $label = ($current.Checked ? '[x] ' : '[ ] ') + $label }
-        $title = Limit-Text $current.Title ($Width - $boxWidth - $labelWidth - 10)
+        $title = $Tab -eq 'Recent' -and $current.Kind -eq 'Repo' ? "New session in $($current.Title)" : $current.Title
+        $title = Limit-Text $title ($Width - $labelWidth - 10)
         if ($i -eq $Selected) {
             $selectedRow = $rows.Count
             $rows.Add("$blue$bold❯ $($age.PadLeft(4))  $label  $title$reset")
@@ -593,22 +501,17 @@ function Step-Selection([object[]] $Item, [int] $Selected, [ConsoleKey] $Key, [i
         'PageDown' { return [Math]::Min($Selected + $Page, $last) }
         'Home' { return 0 }
         'End' { return $last }
-        'Tab' {
-            for ($i = 0; $i -lt $Item.Count; $i++) {
-                if ($Item[$i].Kind -ne $Item[$Selected].Kind) { return $i }
-            }
-        }
     }
 
     $Selected
 }
 
-function Read-Choice([object[]] $Item, [scriptblock] $ReadKey, [scriptblock] $Draw, [switch] $Multiple, [string[]] $Tabs) {
+function Read-Choice([object[]] $Item, [scriptblock] $ReadKey, [scriptblock] $Draw, [string[]] $Tabs) {
     $filter = ''
     $selected = 0
     # Starts on the first tab that has something to open.
-    $tab = @($Tabs | Where-Object { $_ -in $Item.Kind }) + @($Tabs) | Select-Object -First 1
-    $visible = @($Item | Where-Object { -not $tab -or $_.Kind -eq $tab })
+    $tab = @($Tabs | Where-Object { Select-TabItem $Item $_ }) + @($Tabs) | Select-Object -First 1
+    $visible = @(Select-TabItem $Item $tab)
 
     while ($true) {
         & $Draw $visible $selected $filter $tab
@@ -619,12 +522,7 @@ function Read-Choice([object[]] $Item, [scriptblock] $ReadKey, [scriptblock] $Dr
             $filter = ''
         }
         elseif ($key.Key -eq 'C' -and $key.Modifiers -eq 'Control') { return }
-        elseif ($Multiple -and $key.Key -eq 'Spacebar') {
-            if ($visible) { $visible[$selected].Checked = -not $visible[$selected].Checked }
-            continue
-        }
         elseif ($key.Key -eq 'Enter') {
-            if ($Multiple) { return $true }
             if ($visible) { return $visible[$selected] }
             continue
         }
@@ -644,12 +542,12 @@ function Read-Choice([object[]] $Item, [scriptblock] $ReadKey, [scriptblock] $Dr
             continue
         }
 
-        $visible = @(Select-Item @($Item | Where-Object { -not $tab -or $_.Kind -eq $tab }) $filter)
+        $visible = @(Select-Item @(Select-TabItem $Item $tab) $filter)
         $selected = 0
     }
 }
 
-function Show-Picker([object[]] $Item, [hashtable] $View = $script:LauncherView, [switch] $Multiple) {
+function Show-Picker([object[]] $Item, [hashtable] $View = $script:LauncherView) {
     $esc = [char] 27
     $draw = {
         param($visible, $selected, $filter, $tab)
@@ -663,7 +561,7 @@ function Show-Picker([object[]] $Item, [hashtable] $View = $script:LauncherView,
         [Console]::OutputEncoding = [Text.Encoding]::UTF8
         [Console]::TreatControlCAsInput = $true
         [Console]::Write("$esc[?1049h$esc[?25l")
-        Read-Choice $Item { [Console]::ReadKey($true) } $draw -Multiple:$Multiple -Tabs $View['Tabs']
+        Read-Choice $Item { [Console]::ReadKey($true) } $draw -Tabs $View['Tabs']
     }
     finally {
         [Console]::Write("$esc[?25h$esc[?1049l")
@@ -688,19 +586,19 @@ function Invoke-Choice([object] $Choice) {
 
 function Get-HelpText {
     @"
-Pick a pinned repo or a previous session, then start Claude Code there.
+Pick a folder or a previous session, then start Claude Code there.
 
   ccl                    Open the launcher
-  ccl init               Choose pins from recently used folders
-  ccl add <folder>       Pin a folder; wildcards work
+  ccl init               Put ccl on your PATH and check Claude Code
+  ccl add <folder>       Always show a folder, also without a session; wildcards work
   ccl remove <folder>    Unpin a folder; wildcards work
   ccl sessions <count>   Open the launcher with more or fewer than 50 recent sessions
   ccl update             Update to the latest version
   ccl help               Show this help
 
 In the launcher:
-  type                   Search repo names and session titles
-  Left, Right            Switch between Resume and New session
+  type                   Search folder names and session titles
+  Left, Right            Switch between Recent, Resume and New session
   Up, Down               Move
   Enter                  Open
   Esc                    Clear the search, then quit
@@ -717,7 +615,7 @@ function Open-Launcher([int] $Sessions = 50) {
     $check = Start-UpdateCheck
     $items = @(Get-RepoItem) + @(Get-ClaudeSession $Sessions)
     if (-not $items) {
-        Write-Host 'No pinned repos or sessions yet. Choose repos to pin with: ccl init'
+        Write-Host 'No sessions yet. Run claude in a folder first, or pin one with: ccl add <folder>'
         return
     }
 
@@ -728,7 +626,7 @@ function Open-Launcher([int] $Sessions = 50) {
 function Start-ClaudeCodeLauncher {
     <#
     .SYNOPSIS
-    Pick a pinned repository or a previous session, then start Claude Code there.
+    Pick a folder or a previous session, then start Claude Code there.
     .EXAMPLE
     ccl
     .EXAMPLE
