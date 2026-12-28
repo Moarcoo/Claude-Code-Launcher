@@ -52,6 +52,9 @@ never ask for the API key.
   `Get-ClaudeHelpText`. `init`, `add`, `remove` and `help` must keep working without it.
 - The transcripts in `~/.claude/projects` have an undocumented format. Skip what you cannot read, never fail on it, and
   open them with `Open-Transcript`, because a running session keeps its file open.
+- Read git's own files for branches and worktrees. Only the check for uncommitted changes runs `git`, in the background
+  after the first draw, and the picker never waits for it. What cannot be read stays blank, and nothing on a network share
+  is read.
 - Keep key handling (`Read-Choice`) and drawing (`Format-Screen`) free of `[Console]` calls, so they stay testable. Only
   `Show-Picker` touches the console.
 - Every screen line must be narrower than the terminal; the size tests check this.
