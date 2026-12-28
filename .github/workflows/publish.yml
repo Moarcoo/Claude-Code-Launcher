@@ -1,0 +1,43 @@
+name: Publish
+
+on:
+  workflow_dispatch:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Test
+        shell: pwsh
+        env:
+          # The default is a short 8.3 path, which does not match the full paths that the tests expect.
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: ./tests/ClaudeCodeLauncher.Tests.ps1
+
+  publish:
+    needs: test
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Publish to the PowerShell Gallery
+        shell: pwsh
+        env:
+          PSGALLERY_API_KEY: ${{ secrets.PSGALLERY_API_KEY }}
+        run: |
+          if (-not $env:PSGALLERY_API_KEY) { throw 'Add the repository secret PSGALLERY_API_KEY first.' }
+          Publish-PSResource -Path ./ClaudeCodeLauncher -Repository PSGallery -ApiKey $env:PSGALLERY_API_KEY
+          $version = (Import-PowerShellDataFile ./ClaudeCodeLauncher/ClaudeCodeLauncher.psd1).ModuleVersion
+          "Published ClaudeCodeLauncher $version" >> $env:GITHUB_STEP_SUMMARY
