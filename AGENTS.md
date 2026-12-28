@@ -57,4 +57,4 @@ never ask for the API key.
 - Every screen line must be narrower than the terminal; the size tests check this.
 - Strict mode is on: check that a property exists before reading an optional one.
 - `.cmd` files need CRLF line endings, `bin/ccl` needs LF.
-- Suggested folders and shell history are private: read them locally, never log or send them.
+- Session titles and folder names are private: read them locally, never log or send them.
